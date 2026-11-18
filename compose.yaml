@@ -1,0 +1,30 @@
+# Reuses the runtime image and weights from the elephant-1 repo (C:\Users\USER\elephant-1):
+#   image  elephant-1:local      built there with `docker compose build`
+#   volume elephant1-models      filled there with scripts/download-weights.sh
+services:
+  bench:
+    image: elephant-1:local
+    working_dir: /work
+    volumes:
+      - ./:/work
+      - models:/models
+      - hf-cache:/hf
+    environment:
+      ELEPHANT_MODEL: /models/elephant-1
+      PYTHONUNBUFFERED: "1"
+    shm_size: 8g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  models:
+    name: elephant1-models
+    external: true
+  hf-cache:
+    name: elephant1-hf-cache
+    external: true
