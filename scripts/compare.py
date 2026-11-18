@@ -36,6 +36,8 @@ def load_fid(v):
 def fidelity(base: dict, other: dict) -> dict:
     diffs, agree, total, worst = [], 0, 0, (0.0, "")
     for name, qs in base.items():
+        if name not in other:  # e.g. a --quick run with a subset of the probes
+            continue
         for qid, a in qs.items():
             b = other[name][qid]
             pa, pb = probs(a), probs(b)
@@ -46,6 +48,8 @@ def fidelity(base: dict, other: dict) -> dict:
                     worst = (d, f"{name}/{qid}/{k}")
             total += 1
             agree += top(a) == top(b)
+    if not diffs:
+        return None
     return {"max_dp": max(diffs), "mean_dp": sum(diffs) / len(diffs), "top1_agree": agree / total,
             "answers": total, "worst": worst[1]}
 
