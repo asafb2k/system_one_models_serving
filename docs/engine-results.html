@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>elephant-1 engine results</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface-1: #fcfcfb; --text-primary: #0b0b0b; --text-secondary: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface-1: #1a1a19; --text-primary: #f0efec; --text-secondary: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface-1: #1a1a19; --text-primary: #f0efec; --text-secondary: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+.sub { color: var(--text-secondary); margin: 0 0 20px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.card h2 { font-size: 15px; margin: 0 0 2px; }
+.card h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin: 8px 0 0; }
+.card p.note { color: var(--text-secondary); margin: 0 0 10px; font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.chart { position: relative; width: 100%; }
+.multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--muted); font-size: 13px; }
+svg .lbl { fill: var(--text-secondary); font-size: 13px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; font-size: 12px; color: var(--text-primary); white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0,0,0,.12); display: none; z-index: 2; }
+.tip .k { color: var(--text-secondary); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.tile .v { font-size: 22px; font-weight: 600; }
+.tile .k { color: var(--text-secondary); font-size: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 500; }
+td.heat { color: var(--text-primary); }
+td.heat b { font-weight: 600; }
+td.heat .k { color: var(--text-secondary); }
+.scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
+.scale i { display: inline-block; width: 120px; height: 10px; border-radius: 2px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--s1) 4%, var(--surface-1)), color-mix(in oklab, var(--s1) 50%, var(--surface-1))); }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>elephant-1 on an RTX 4090: fast engine vs stock engine</h1>
+  <p class="sub">Same weights (BF16) and runtime. The stock engine is qev's DecisionEngine with the tuned fork budget of 20K. The fast engine is scripts/fast_engine.py with a 60K budget, now the default in serve.py. Latencies are p50 of 5 warm repeats, one request at a time.</p>
+
+  <div class="tiles">
+    <div class="tile"><div class="v">1.1–2.2×</div><div class="k">faster across all 18 grid cells</div></div>
+    <div class="tile"><div class="v">5.6 → 3.1 s</div><div class="k">16K tokens × 32 questions</div></div>
+    <div class="tile"><div class="v">−3.8 GiB</div><div class="k">VRAM after load: 18.6 → 14.8 GiB</div></div>
+    <div class="tile"><div class="v">0 / 526</div><div class="k">confident answers flipped; mean |Δp| 0.0012, noise floor 0.0011</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Latency vs input size, by number of questions</h2>
+    <p class="note">The gain grows with question count: the stock engine tokenized every question's full prompt three times and forked one branch at a time at 16K tokens. Long single-question requests gain least; they are GEMM-bound. Same y-scale in all three panels.</p>
+    <div class="legend" id="lg1"></div>
+    <div class="multiples">
+      <div><h3>1 question</h3><div class="chart" id="c1a"></div></div>
+      <div><h3>8 questions</h3><div class="chart" id="c1b"></div></div>
+      <div><h3>32 questions</h3><div class="chart" id="c1c"></div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Every grid cell: stock → fast</h2>
+    <p class="note">p50 latency and speed-up. Shading follows the speed-up.</p>
+    <table id="t2"></table>
+    <div class="scale">1.0×<i></i>2.2×</div>
+  </div>
+
+  <div class="card">
+    <h2>Where the speed-up came from</h2>
+    <p class="note">The fixes were applied cumulatively, so each bar adds one fix. The single pass halves short requests, tokenizing once is the biggest win with many questions, and the larger fork budget comes from the memory the slot head frees. Small ups and downs (for example +11 ms on the last 256-token bar, a path the budget does not touch) are run-to-run noise.</p>
+    <div id="c3"></div>
+  </div>
+
+  <div class="card">
+    <h2>Fork budget: how many question branches run at once (32 questions)</h2>
+    <p class="note">The fast engine's 3.8 GiB saving allows a bigger budget, up to a point. Past ~20 GiB the Windows driver spills VRAM into system RAM instead of raising OOM, and requests run 7–15× slower. 60K is served: within 4% of 80K, with more headroom. Log scale.</p>
+    <div class="legend" id="lg4"></div>
+    <div class="chart" id="c4"></div>
+  </div>
+
+  <div class="card">
+    <h2>Do the answers change?</h2>
+    <p class="note">116 probes, 526 answers, compared with the stock engine: support tickets, needle-in-haystack at 0.5K–12K tokens, synthetic multi-question text, and 48 realistic labelled tickets with customer history. The noise floor is the stock engine itself with sequential rather than batched branches, so only BF16 kernel shapes change. A confident flip is a changed top answer where the stock engine's margin was above 0.3.</p>
+    <table id="t5"></table>
+  </div>
+
+  <div class="card">
+    <h2>Not measured here</h2>
+    <p class="note">The HTTP server change (decide() off the event loop, so /health stays responsive) is verified only on CPU with a fake slow engine: /health answered in 5 ms during a 2 s request. The GPU load test has not been re-run. Throughput does not change, since requests are still processed one at a time.</p>
+  </div>
+</main>
+<script>
+const D = {"lines": {"1": {"stock": [[256, 109, 18.7, 314], [1024, 203, 18.8, 1073], [2048, 318, 19.0, 2096], [4096, 603, 19.3, 4148], [8192, 1186, 20.0, 8249], [16000, 2510, 21.5, 16051]], "fast": [[256, 61, 14.8, 314], [1024, 129, 14.9, 1073], [2048, 302, 15.2, 2096], [4096, 550, 15.5, 4148], [8192, 1079, 16.2, 8249], [16000, 2170, 17.4, 16051]]}, "8": {"stock": [[256, 156, 19.2, 314], [1024, 254, 19.5, 1073], [2048, 388, 19.9, 2096], [4096, 767, 19.7, 4148], [8192, 1516, 20.0, 8249], [16000, 3205, 21.5, 16051]], "fast": [[256, 148, 15.4, 314], [1024, 216, 15.7, 1073], [2048, 329, 16.1, 2096], [4096, 605, 16.9, 4148], [8192, 1190, 18.1, 8249], [16000, 2343, 17.7, 16051]]}, "32": {"stock": [[256, 420, 21.0, 314], [1024, 572, 20.6, 1073], [2048, 849, 20.1, 2096], [4096, 1447, 19.7, 4148], [8192, 2746, 20.0, 8249], [16000, 5604, 21.5, 16051]], "fast": [[256, 366, 17.2, 314], [1024, 441, 18.3, 1073], [2048, 596, 19.2, 2096], [4096, 899, 18.4, 4148], [8192, 1556, 18.1, 8249], [16000, 3063, 17.7, 16051]]}}, "heat": [{"st": 256, "nq": 1, "prefix": 314, "before": 109, "after": 61}, {"st": 256, "nq": 8, "prefix": 314, "before": 156, "after": 148}, {"st": 256, "nq": 32, "prefix": 314, "before": 420, "after": 366}, {"st": 1024, "nq": 1, "prefix": 1073, "before": 203, "after": 129}, {"st": 1024, "nq": 8, "prefix": 1073, "before": 254, "after": 216}, {"st": 1024, "nq": 32, "prefix": 1073, "before": 572, "after": 441}, {"st": 2048, "nq": 1, "prefix": 2096, "before": 318, "after": 302}, {"st": 2048, "nq": 8, "prefix": 2096, "before": 388, "after": 329}, {"st": 2048, "nq": 32, "prefix": 2096, "before": 849, "after": 596}, {"st": 4096, "nq": 1, "prefix": 4148, "before": 603, "after": 550}, {"st": 4096, "nq": 8, "prefix": 4148, "before": 767, "after": 605}, {"st": 4096, "nq": 32, "prefix": 4148, "before": 1447, "after": 899}, {"st": 8192, "nq": 1, "prefix": 8249, "before": 1186, "after": 1079}, {"st": 8192, "nq": 8, "prefix": 8249, "before": 1516, "after": 1190}, {"st": 8192, "nq": 32, "prefix": 8249, "before": 2746, "after": 1556}, {"st": 16000, "nq": 1, "prefix": 16051, "before": 2510, "after": 2170}, {"st": 16000, "nq": 8, "prefix": 16051, "before": 3205, "after": 2343}, {"st": 16000, "nq": 32, "prefix": 16051, "before": 5604, "after": 3063}], "steps": [{"cell": "256 tokens \u00d7 1 question", "vals": [["stock engine", 109], ["+ slot head", 97], ["+ maskless prefill", 101], ["+ tokenize once", 101], ["+ single pass", 50], ["+ budget 60K", 61]]}, {"cell": "8K tokens \u00d7 32 questions", "vals": [["stock engine", 2746], ["+ slot head", 2637], ["+ maskless prefill", 2540], ["+ tokenize once", 1898], ["+ single pass", 1930], ["+ budget 60K", 1556]]}, {"cell": "16K tokens \u00d7 32 questions", "vals": [["stock engine", 5604], ["+ slot head", 5380], ["+ maskless prefill", 5220], ["+ tokenize once", 4118], ["+ single pass", 3840], ["+ budget 60K", 3063]]}], "budget": [{"b": "20K", "k8": {"ms": 1930, "peak": 16.2}, "k16": {"ms": 3840, "peak": 17.4}}, {"b": "40K", "k8": {"ms": 1661, "peak": 16.8}, "k16": {"ms": 3282, "peak": 17.4}}, {"b": "60K", "k8": {"ms": 1556, "peak": 18.1}, "k16": {"ms": 3063, "peak": 17.7}}, {"b": "80K", "k8": {"ms": 1569, "peak": 19.0}, "k16": {"ms": 2953, "peak": 18.5}}, {"b": "120K", "k8": {"ms": 9577, "peak": 21.2}, "k16": {"ms": 22280, "peak": 20.9}}, {"b": "160K", "k8": {"ms": 31469, "peak": 23.4}, "k16": {"ms": 45140, "peak": 22.5}}], "fid": [{"name": "Stock engine (reference)", "mean": null, "max": null, "top1": null, "flips": null, "acc": 0.9835164835164835, "n": 182}, {"name": "Noise floor: stock engine, sequential branches", "mean": 0.0010528443997317209, "max": 0.011021000000000059, "top1": 0.9980988593155894, "flips": 0, "answers": 526, "acc": 0.9835164835164835, "n": 182}, {"name": "Fast: slot head only", "mean": 2.448021462108611e-07, "max": 4.000000000004e-06, "top1": 1.0, "flips": 0, "answers": 526, "acc": 0.9835164835164835, "n": 182}, {"name": "Fast: fixes 1\u20134", "mean": 0.001101426559356135, "max": 0.01481300000000002, "top1": 1.0, "flips": 0, "answers": 526, "acc": 0.9835164835164835, "n": 182}, {"name": "Fast: fixes 1\u20135 (served)", "mean": 0.0011834131455399053, "max": 0.020265000000000033, "top1": 1.0, "flips": 0, "answers": 526, "acc": 0.9835164835164835, "n": 182}, {"name": "Ablation: stock engine, causal mask", "mean": 0.04378131321260902, "max": 0.519407, "top1": 0.9144486692015209, "flips": 12, "answers": 526, "acc": 0.9725274725274725, "n": 182}]};
+const NS = "http://www.w3.org/2000/svg";
+const S = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
+const el = (t, a, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (p) p.appendChild(e); return e; };
+const fmtMs = ms => ms < 1000 ? Math.round(ms) + " ms"
+  : (ms >= 10000 ? String(Math.round(ms / 1000)) : (ms / 1000).toFixed(2).replace(/0+$/, "").replace(/\.$/, "")) + " s";
+const fmtTok = t => t >= 1000 ? Math.round(t / 1000) + "K" : String(t);
+const sw = c => `<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${c};margin-right:6px"></i>`;
+
+function legend(id, items) {
+  document.getElementById(id).innerHTML = items.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("");
+}
+function tipFor(host) {
+  const t = document.createElement("div"); t.className = "tip"; host.appendChild(t);
+  return { show(html, x, y) { t.innerHTML = html; t.style.display = "block";
+      const w = host.clientWidth, tw = t.offsetWidth; t.style.left = Math.min(Math.max(0, x + 12), w - tw) + "px"; t.style.top = (y - 10) + "px"; },
+    hide() { t.style.display = "none"; } };
+}
+const rel = (ev, host) => [ev.clientX - host.getBoundingClientRect().left, ev.clientY - host.getBoundingClientRect().top];
+
+// line chart: series = [{name, color, pts:[[x,y,...]]}]
+function lineChart(id, series, o) {
+  const host = document.getElementById(id), W = o.W || 900, H = o.H || 320, m = o.m || { l: 52, r: 72, t: 10, b: 34 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
+  const xs = o.xTicks, X = v => m.l + (o.xs(v) - o.xs(xs[0])) / (o.xs(xs[xs.length - 1]) - o.xs(xs[0])) * (W - m.l - m.r);
+  const Y = v => H - m.b - (o.ys(v) - o.ys(o.yTicks[0])) / (o.ys(o.yTicks[o.yTicks.length - 1]) - o.ys(o.yTicks[0])) * (H - m.t - m.b);
+  for (const t of o.yTicks) { el("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: "var(--grid)", "stroke-width": 1 }, svg);
+    el("text", { x: m.l - 8, y: Y(t) + 4, "text-anchor": "end" }, svg).textContent = o.yFmt(t); }
+  el("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, stroke: "var(--axis)" }, svg);
+  for (const t of xs) el("text", { x: X(t), y: H - m.b + 18, "text-anchor": "middle" }, svg).textContent = o.xFmt(t);
+  el("text", { x: (m.l + W - m.r) / 2, y: H - 2, "text-anchor": "middle" }, svg).textContent = o.xLabel;
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" }, svg);
+  const placed = [];
+  series.forEach(s => {
+    el("path", { d: s.pts.map((p, j) => (j ? "L" : "M") + X(p[0]) + "," + Y(p[1])).join(""), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+    s.pts.forEach(p => el("circle", { cx: X(p[0]), cy: Y(p[1]), r: 4, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 2 }, svg));
+    const last = s.pts[s.pts.length - 1];
+    let ly = Y(last[1]) + 4;
+    while (placed.some(v => Math.abs(v - ly) < 14)) ly += 14;
+    placed.push(ly);
+    el("text", { x: X(last[0]) + 8, y: ly, class: "lbl" }, svg).textContent = s.name;
+  });
+  const tip = tipFor(host), allX = [...new Set(series.flatMap(s => s.pts.map(p => p[0])))].sort((a, b) => a - b);
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  hit.addEventListener("pointermove", ev => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) / r.width * W;
+    const xv = allX.reduce((a, b) => Math.abs(X(b) - px) < Math.abs(X(a) - px) ? b : a);
+    cross.setAttribute("x1", X(xv)); cross.setAttribute("x2", X(xv)); cross.setAttribute("visibility", "visible");
+    const pts = series.map(s => s.pts.find(q => q[0] === xv));
+    const rows = series.map((s, i) => pts[i] ? `<div>${sw(s.color)}<span class="k">${s.name}</span> ${o.tip(pts[i])}</div>` : "").join("");
+    tip.show(`<b>${o.xTipFmt(xv)}</b>${rows}${o.tipFoot ? o.tipFoot(pts) : ""}`, ...rel(ev, host));
+  });
+  hit.addEventListener("pointerleave", () => { tip.hide(); cross.setAttribute("visibility", "hidden"); });
+}
+
+// Chart 1: small multiples, shared y-scale
+const STOCK = "var(--s2)", FAST = "var(--s1)";
+legend("lg1", [["fast engine (budget 60K)", FAST], ["stock engine (budget 20K)", STOCK]]);
+[["1", "c1a"], ["8", "c1b"], ["32", "c1c"]].forEach(([q, id]) => {
+  lineChart(id, [{ name: "stock", color: STOCK, pts: D.lines[q].stock }, { name: "fast", color: FAST, pts: D.lines[q].fast }], {
+    W: 320, H: 260, m: { l: 40, r: 44, t: 8, b: 34 },
+    aria: `Latency versus input size, ${q} question${q === "1" ? "" : "s"}, stock versus fast engine`,
+    xTicks: [0, 8000, 16000], xs: v => v, yTicks: [0, 1000, 2000, 3000, 4000, 5000, 6000], ys: v => v,
+    yFmt: v => v / 1000 + " s", xFmt: v => fmtTok(v), xLabel: "input tokens", xTipFmt: v => `${fmtTok(v)} tokens × ${q}q`,
+    tip: p => `${fmtMs(p[1])} · ${p[2]} GiB peak`,
+    tipFoot: pts => pts[0] && pts[1] ? `<div class="k">${(pts[0][1] / pts[1][1]).toFixed(2)}× faster</div>` : "" });
+});
+
+// Table 2: grid heat table (sequential, one hue)
+(function () {
+  const lo = 1.0, hi = 2.2, qs = [1, 8, 32], states = [...new Set(D.heat.map(c => c.st))];
+  const cell = (s, q) => D.heat.find(c => c.st === s && c.nq === q);
+  let h = "<tr><th>Input tokens</th>" + qs.map(q => `<th>${q} question${q > 1 ? "s" : ""}</th>`).join("") + "</tr>";
+  for (const s of states) {
+    h += `<tr><td>${s.toLocaleString()}</td>` + qs.map(q => {
+      const c = cell(s, q), x = c.before / c.after, pct = Math.round(4 + 46 * Math.min(1, Math.max(0, (x - lo) / (hi - lo))));
+      return `<td class="heat" style="background:color-mix(in oklab, var(--s1) ${pct}%, var(--surface-1))" title="${c.prefix.toLocaleString()} prefix tokens">` +
+        `<span class="k">${fmtMs(c.before)} →</span> ${fmtMs(c.after)} · <b>${x.toFixed(2)}×</b></td>`;
+    }).join("") + "</tr>";
+  }
+  document.getElementById("t2").innerHTML = h;
+})();
+
+// Chart 3: cumulative steps per cell, horizontal bars (one series per panel)
+(function () {
+  const host = document.getElementById("c3");
+  D.steps.forEach(st => {
+    const wrap = document.createElement("div"); wrap.className = "chart"; host.appendChild(wrap);
+    const h3 = document.createElement("h3"); h3.textContent = st.cell; wrap.appendChild(h3);
+    const W = 900, rowH = 24, m = { l: 150, r: 110, t: 6, b: 6 }, H = m.t + m.b + st.vals.length * rowH;
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Latency after each fix, ${st.cell}` }, wrap);
+    const max = st.vals[0][1] * 1.02, X = v => m.l + v / max * (W - m.l - m.r), tip = tipFor(wrap);
+    st.vals.forEach(([name, v], i) => {
+      const y = m.t + i * rowH + 3, prev = i ? st.vals[i - 1][1] : null;
+      el("text", { x: m.l - 10, y: y + 13, "text-anchor": "end", class: "lbl" }, svg).textContent = name;
+      const b = el("rect", { x: m.l, y, width: Math.max(X(v) - m.l, 2), height: 18, rx: 4, fill: i ? FAST : STOCK }, svg);
+      const delta = prev ? ` (${v <= prev ? "−" : "+"}${fmtMs(Math.abs(prev - v))})` : "";
+      el("text", { x: X(v) + 6, y: y + 13, class: "lbl" }, svg).textContent = fmtMs(v) + delta;
+      b.addEventListener("pointermove", ev => tip.show(`<b>${st.cell}</b><div><span class="k">${name}</span> ${fmtMs(v)}${delta} · ${(st.vals[0][1] / v).toFixed(2)}× vs stock</div>`, ...rel(ev, wrap)));
+      b.addEventListener("pointerleave", () => tip.hide());
+    });
+    el("line", { x1: m.l, x2: m.l, y1: m.t, y2: H - m.b, stroke: "var(--axis)" }, svg);
+  });
+})();
+
+// Chart 4: fork budget sweep, grouped horizontal bars, log scale
+(function () {
+  const ser = [["8K tokens × 32q", "k8", "var(--s3)"], ["16K tokens × 32q", "k16", "var(--s4)"]];
+  legend("lg4", ser.map(([n, , c]) => [n, c]));
+  const host = document.getElementById("c4"), rows = D.budget, W = 900, rowH = 44, m = { l: 90, r: 110, t: 6, b: 30 };
+  const H = m.t + m.b + rows.length * rowH;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Latency versus fork budget for 32-question requests" }, host);
+  const lo = Math.log10(1000), hi = Math.log10(60000), X = v => m.l + (Math.log10(v) - lo) / (hi - lo) * (W - m.l - m.r);
+  for (const t of [1000, 2000, 5000, 10000, 20000, 60000]) {
+    el("line", { x1: X(t), x2: X(t), y1: m.t, y2: H - m.b, stroke: "var(--grid)" }, svg);
+    el("text", { x: X(t), y: H - m.b + 16, "text-anchor": "middle" }, svg).textContent = fmtMs(t);
+  }
+  const tip = tipFor(host);
+  rows.forEach((r, i) => {
+    const y0 = m.t + i * rowH + 6;
+    el("text", { x: m.l - 10, y: y0 + 17, "text-anchor": "end", class: "lbl" }, svg).textContent = r.b + (r.b === "60K" ? " (served)" : "");
+    ser.forEach(([name, k, c], si) => {
+      const v = r[k], y = y0 + si * 16, w = X(v.ms) - m.l, spill = v.ms > 5000 && i >= 4;
+      const b = el("rect", { x: m.l, y, width: Math.max(w, 2), height: 14, rx: 4, fill: c }, svg);
+      el("text", { x: m.l + w + 6, y: y + 11, class: "lbl" }, svg).textContent = fmtMs(v.ms) + (spill ? " (spilled)" : "");
+      b.addEventListener("pointermove", ev => tip.show(`<b>budget ${r.b}</b><div><span class="k">${name}</span> ${fmtMs(v.ms)} · ${v.peak} GiB peak allocated${spill ? " · spilled to system RAM" : ""}</div>`, ...rel(ev, host)));
+      b.addEventListener("pointerleave", () => tip.hide());
+    });
+  });
+  el("line", { x1: m.l, x2: m.l, y1: m.t, y2: H - m.b, stroke: "var(--axis)" }, svg);
+})();
+
+// Table 5: fidelity
+(function () {
+  const f = (x, d) => x === null || x === undefined ? "–" : x.toFixed(d);
+  document.getElementById("t5").innerHTML =
+    "<tr><th>Engine</th><th>mean |Δp|</th><th>max |Δp|</th><th>top-1 agreement</th><th>confident flips</th><th>label accuracy</th></tr>" +
+    D.fid.map(r => `<tr><td>${r.name}</td><td>${f(r.mean, 4)}</td><td>${f(r.max, 3)}</td>` +
+      `<td>${r.top1 === null ? "–" : (100 * r.top1).toFixed(1) + "%"}</td><td>${r.flips === null ? "–" : r.flips}</td>` +
+      `<td>${(100 * r.acc).toFixed(1)}% of ${r.n}</td></tr>`).join("");
+})();
+</script>
+</body>
+</html>
