@@ -9,9 +9,14 @@ services:
       - ./:/work
       - models:/models
       - hf-cache:/hf
+      - kernel-cache:/cache
     environment:
       ELEPHANT_MODEL: /models/elephant-1
       PYTHONUNBUFFERED: "1"
+      # Persist Triton kernels and fla autotune results (FLA_CACHE_RESULTS=1 is fla's default) across --rm containers,
+      # so the 5-10 s first-call autotune per new shape is paid once per machine, not once per container.
+      TRITON_CACHE_DIR: /cache/triton
+      TORCHINDUCTOR_CACHE_DIR: /cache/inductor
     shm_size: 8g
     deploy:
       resources:
@@ -28,3 +33,5 @@ volumes:
   hf-cache:
     name: elephant1-hf-cache
     external: true
+  kernel-cache:
+    name: elephant1-kernel-cache
