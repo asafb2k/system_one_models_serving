@@ -1,6 +1,8 @@
-# elephant-1-perf
+# system_one_models_serving
 
 Inference speed-ups for [elephant-1](https://huggingface.co/baselabs/elephant-1) (9B decision model) on an RTX 4090. Each one is measured for speed **and** for how much it changes answer probabilities.
+
+It also runs [bison-1](https://huggingface.co/baselabs/bison-1) (31B, 61 GiB of BF16 weights) on the same 24 GB card: see [bison-1 on the same card](#bison-1-31b-on-the-same-card-2026-11-24).
 
 Builds on the [`elephant-1`](C:/Users/USER/elephant-1) repo. That repo provides the runtime image (`elephant-1:local`), the weights volume (`elephant1-models`), and the tuned settings this repo starts from: `fork_token_budget=20000`, `max_branch_tokens=16384`.
 
@@ -135,3 +137,105 @@ The rest of the time is GEMM (~60–70% of GPU time), elementwise and norm kerne
 - **`torch.compile` of the decoder layers**, to fuse the ~20% "other" (RMSNorm, gates, SiLU, casts). Risk: compile time and a recompile per shape.
 - **Shared-prefix attention without per-row KV copies.** Branches would attend to one prefix K/V instead of `repeat_interleave`d copies (512 MB per branch at 16K), so chunks could grow without spilling.
 - **Exact prefix cache across requests** (same state, new questions) and **micro-batching of short requests** in the server. Both depend on the workload; measure with real traffic first.
+
+## bison-1 (31B) on the same card (2026-11-24)
+
+bison-1 is a full fine-tune of Gemma 4 31B that takes text and images. Its BF16 weights are 61 GiB, 2.5× the card, and its model card documents only the hosted API: no runtime ships with the weights, and the pinned qev runtime has no Gemma code. `scripts/bison_engine.py` runs it in two ways. Both use qev's prompts, slots and answer assembly unchanged, and both take images and video frames.
+
+| | `bison_q5`: all on the GPU | `bison`: released weights, streamed |
+|---|---|---|
+| Weights | Decoder and token embedding as 5-bit codes (18.3 GiB), vision tower as released (1.0 GiB), all in VRAM | Released BF16, nothing quantized. 17 layers stay in VRAM, 43 are copied from pinned RAM for every request |
+| Host RAM | 4 GiB (the Python process), no weights | ~43 GiB |
+| Load | 8 s | 33–38 s |
+| VRAM after load / peak | 20.1 / 21.2 GiB | 17.5 / 18.5 GiB |
+| 256 tok × 1q | **272 ms** | 1,802 ms |
+| 256 × 8q | 500 ms | 1,806 ms |
+| 2K × 1q | 1,130 ms | 1,819 ms |
+| 2K × 8q | 1,407 ms | 1,825 ms |
+| 8K × 1q | 4,587 ms | 4,501 ms |
+| 8K × 8q | 4,924 ms | 4,864 ms |
+| 16K × 1q | 9,833 ms | 9,799 ms |
+| 16K × 8q | 10,248 ms | 10,219 ms |
+| 1 image × 1q (598 tokens) | 505 ms | 1,980 ms |
+| 4 images × 8q (2,224 tokens) | 1,798 ms | 2,254 ms |
+| Label accuracy, text (182 labelled answers) | 97.3% | 97.3% |
+| Top-1 agreement with `bison`, text (526 answers) | 97.3%, 0 confident flips | – |
+| mean / max \|Δp\| against `bison`, text | 0.024 / 0.23 | – |
+| Image and video probes (129 answers) | 127 correct | 129 correct |
+
+p50, warm, same grid and text probe set as above. The whole `bison_q5` grid goes up to 16K × 32q (11,692 ms, the VRAM peak). Raw data: `runs/bison_q5` (full grid and text probes), `runs/bison` (text probes of `bison`), `runs/bison_v2` (the `bison` latencies in the table), `runs/bison_vision`, `runs/check_bison`.
+
+- **All on the GPU means no weight leaves VRAM.** The decoder, the embedding table and the vision tower are resident, and a request reads nothing from host RAM. What still runs on the CPU is the tokenizer, prompt rendering and, for images, decoding and resizing (7–30 ms per request).
+- **Streaming has a 1.8 s floor.** Copying 39 GiB at ~19.5 GiB/s sits under every `bison` request. From 8K tokens up the copies hide behind the matrix products and both variants run at the same compute-bound speed (~1,650 tokens/s).
+- **5-bit quality, text.** Same label accuracy as the released weights. 14 of 526 answers change their top option, none of them confident in the released model. Probabilities move by 2.4 points on average, 20× the BF16 noise floor measured for elephant-1 (0.0011), so use `bison` where calibrated probabilities matter more than latency. Quantizing the embedding as well changed nothing measurable (it was 97.1% and 0.025 with the embedding in BF16).
+- **5-bit quality, images.** On 129 questions about drawn pictures (shapes, an invoice card, pairs of pictures, a four-frame clip) the released weights get all right and 5-bit gets 127. Both misses are the same kind: five shapes counted as four, confidently (0.95), where the released weights say five (0.98). Reading text and numbers from the invoice, colours, positions, picture pairs and the clip are right in both.
+- **Exact means exact.** On a random Gemma 4 model with bison-1's structure, in float32, the hand-written forward matches transformers to 6e-5 relative for text and 1e-5 with images and a video. On the real weights the text path matches transformers (run with accelerate offload) to within 0.006 in probability on 5 prompts, 16 questions, and the vision tower matches transformers' to 1.4e-4 relative in float32.
+
+### Images and video
+
+```python
+engine.decide(SystemOneRequest(state={"screen": "<image:1>", "task": "Pay the open invoice."}, questions={...}),
+              media=[{"type": "image", "path": "screenshot.png"}])      # or "url", base64 "data", or a PIL "image"
+```
+
+- **Request format.** qev's convention (`qev/media.py`): `media` is a list of `{"type": "image", ...}` and `{"type": "video", "frames": [...], "fps": 1.0}` items, and the state refers to each once, in order, as `<image:N>` / `<video:N>`. Media belong to the state, so they are in the shared prefix and the vision tower runs once per request.
+- **Cost.** The Gemma 4 processor resizes every picture to about 1.3 megapixels, so a picture is about 540 soft tokens whatever its size, plus about 60 ms for the vision tower. A video frame is up to 70 tokens.
+- **Attention.** In the sliding-window layers the soft tokens of one picture also see the rest of that picture, as in the base model (`vision_mask="base"`). `vision_mask="causal"` keeps them strictly causal. The model card says only that sliding layers "stay causal", which fits either reading. On the probes the two give the same answers (mean \|Δp\| 0.003).
+
+### How it works
+
+- **One sweep per request.** A decision is one forward pass and never a generation loop. Prefill and every question branch go through layer i before layer i+1, so each layer's weights are needed once per request and no KV cache outlives a layer.
+- **5-bit codes (`bison_q5`).** `scripts/bison_quant.py` fits a 32-level Lloyd-Max table to the weights and stores 5-bit codes plus one scale byte per 64 weights (5.125 bits per weight, weight SNR 25.4 dB; 4 bits would be 20 dB). `scripts/kernels/bison.cu` expands half a layer at a time into a BF16 scratch buffer, so the matrix products are the same BF16 cuBLAS calls. Expanding all 60 layers costs ~0.1 s per request. Of the embedding only a request's own rows are expanded.
+- **Streaming (`bison`).** Each streamed layer is one flat pinned buffer. A second CUDA stream copies it into one of two GPU slots while earlier layers compute; events order the copies against the layer that uses the slot. The first layers of the next request are staged while the engine is idle.
+- **Attention.** Full-attention layers use the block-bidirectional mask that `config.json` declares (`baseten_modeling_overrides`); sliding-window layers stay causal. The query heads of a KV group are folded into the query axis, because torch's `enable_gqa` path falls back to the math kernel here (10 GiB of scores at 8K tokens).
+- **Fused norm kernel.** Every BF16 RMS norm is one CUDA kernel that computes in float32, in place of eight PyTorch operations and their float32 temporaries. It differs from the PyTorch formula in 86 of 7.1 million values, by one BF16 step. Together with in-place layer updates it cut 10–12% off every request and 1 GiB off the peak.
+- **Memory guard.** The allocator is capped at the VRAM that is free at load, so an overflow raises `OutOfMemoryError` instead of spilling under WDDM.
+
+### Why not TensorRT
+
+TensorRT was not run. The profile of `bison_q5` says what it could and could not change:
+
+| Share of request time | 256 tokens | 2K | 8K | 16K |
+|---|---|---|---|---|
+| Matrix products (cuBLAS, BF16) | 47% | 66% | 64% | 59% |
+| Attention kernel | 3% | 10% | 20% | 28% |
+| 5-bit expansion | 25% | 8% | 2% | 1% |
+| RMS norms (after the fused kernel) | 7% | 4% | 3% | 2% |
+| RoPE, reshapes, masks, residual adds | 16% | 12% | 10% | 9% |
+
+- **The matrix products are already at the card's ceiling.** Inside a request they run at 146–151 TFLOPS; one such product alone on this card runs at 159 (BF16) or 168 (FP16). TensorRT would run the same products on the same tensor cores.
+- **TensorRT cannot hold this model on the card.** With FP16 or BF16 weights it needs 61 GiB, and its weight streaming is the host-RAM streaming that `bison` already does. Its weight-only quantization is uniform 4-bit, and 4 bits measure about 5 dB below the 5-bit table used here even with a fitted table.
+- **What it would fuse can be fused here.** Norms were 13–18% of a request before the fused kernel and are 2–7% now. The next candidates are the same kind of work: RoPE and residual adds as kernels, and a sliding-window attention kernel for 8K tokens and up.
+- **It would also need** the block masks and the prefix-plus-branches layout exported as a dynamic-shape graph, and no official Gemma 4 support in TensorRT-LLM turned up in a search.
+
+### Run
+
+```bash
+bash scripts/download-weights.sh                                           # one-time, 61 GiB into the models volume
+docker compose build bison                                                 # elephant-1:local + transformers 5.22.2
+docker compose run --rm bison python scripts/bison_quant.py build --bits 5 # one-time, ~2 min on the GPU, 18 GiB
+docker compose run --rm bison python scripts/bison_quickstart.py           # all on the GPU; --exact streams BF16
+docker compose run --rm bison python scripts/bison_quickstart.py --image demo   # or --image FILE --ask "..."
+docker compose run --rm bison python scripts/check_bison_engine.py         # correctness, tiny models, no weights
+docker compose run --rm bison python scripts/check_bison_engine.py --real vision
+docker compose run --rm bison python scripts/bison_vision_probe.py         # image and video probes; --exact
+docker compose run --rm bison python scripts/bench_engines.py --variant bison_q5
+docker compose run --rm bison python scripts/compare.py --base bison bison bison_q5
+```
+
+**Playground.** `docker compose up -d bison-ui`, then open http://localhost:8010: a page to send text and pictures, with a few examples whose answers are known. It is `scripts/bison_ui.py` (standard-library HTTP server, `POST /api/decide`) and `scripts/ui/bison.html`, published on this machine only. `docker compose stop bison-ui` frees the GPU.
+
+```python
+from bison_engine import StreamDecisionEngine
+from qev.schema import SystemOneRequest
+engine = StreamDecisionEngine("/models/bison-1", quant_dir="/models/bison-1-q5")   # quant_dir=None: streamed BF16
+resp, _ = engine.decide(SystemOneRequest(state="...", questions={...}))
+```
+
+### Limits and open points
+
+- **Not compared with Baseten's hosted bison-1.** No runtime code ships with the weights, so three things are inferred from elephant-1's runtime and the base model: the prompt (qev's `qev-labels-v2` template, Gemma 4 chat template with thinking off), the image request format (qev's `media` convention; the Gemma template trims the text around each picture), and the sliding-layer mask for image tokens. The answers and accuracies say they are right or close; a handful of probes against the API would settle each.
+- **Images are tested on drawn pictures only**, not on photographs or real screenshots.
+- **Tested up to 16K-token states** (32K is allowed). `bison_q5` has about 1 GiB of VRAM left at 16K × 32 questions. The model's trained length is 131K; at that size the ten full-attention layers alone would take about a minute.
+- **One sweep at a time**, behind a lock. Run one bison container at a time: `bison` needs ~43 GiB of the 62.6 GiB WSL2 gives Docker by default, and a second heavy process gets it killed without a traceback.
+- **Next candidates:** per-matrix level tables and a scale search in the quantizer (Gemini 4 Neon's first review estimates +2.5–3.5 dB), which is the lever for the image-counting misses; the kernels listed under TensorRT.

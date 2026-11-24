@@ -26,6 +26,46 @@ services:
               count: 1
               capabilities: [gpu]
 
+  # bison-1 (31B, Gemma 4) through scripts/bison_engine.py. On 5-bit codes everything is in VRAM and the container
+  # needs about 4 GiB of RAM. With --exact it streams the released BF16 weights from pinned host RAM and needs
+  # ~45 GiB (WSL2's default limit is half of the host's).
+  bison:
+    build:
+      context: .
+      dockerfile: Dockerfile.bison
+    image: bison-1:local
+    working_dir: /work
+    volumes:
+      - ./:/work
+      - models:/models
+      - hf-cache:/hf
+      - kernel-cache:/cache
+    environment:
+      BISON_MODEL: /models/bison-1
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: /work/scripts:/opt/elephant-1
+      TRITON_CACHE_DIR: /cache/triton
+      TORCHINDUCTOR_CACHE_DIR: /cache/inductor
+    shm_size: 8g
+    ulimits:
+      memlock: -1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # The bison-1 playground, a web page for text and picture requests: `docker compose up bison-ui`, then open
+  # http://localhost:8010. Published on this machine only. Add `--exact` to the command for the released weights.
+  bison-ui:
+    extends:
+      service: bison
+    command: python scripts/bison_ui.py
+    ports:
+      - "127.0.0.1:8010:8010"
+
 volumes:
   models:
     name: elephant1-models

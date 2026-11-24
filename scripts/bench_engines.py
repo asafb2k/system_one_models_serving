@@ -52,6 +52,10 @@ VARIANTS = {
     "fast_b40k": dict(engine="fast", budget=40_000),
     "fast_b60k": dict(engine="fast", budget=60_000),
     "fast_b80k": dict(engine="fast", budget=80_000),
+    # bison-1 (31B, Gemma 4) through scripts/bison_engine.py. Run in the `bison` compose service.
+    "bison": dict(engine="stream"),
+    "bison_think": dict(engine="stream", template_kwargs={"enable_thinking": True}),
+    "bison_q5": dict(engine="stream", quant_dir="/models/bison-1-q5"),
 }
 
 GRID_STATES = (256, 1024, 2048, 4096, 8192, 16000)
@@ -244,6 +248,11 @@ def load(variant: str):
             orig = ro.ReadoutConfig.load.__func__
             ro.ReadoutConfig.load = classmethod(lambda cls, d: dataclasses.replace(orig(cls, d), attention=v["attention"]))
         return DecisionEngine(MODEL, fork_mode=v.get("fork_mode", "auto"), **common)
+    if v["engine"] == "stream":
+        from bison_engine import StreamDecisionEngine
+        flags = {k: val for k, val in v.items() if k != "engine"}
+        return StreamDecisionEngine(os.environ.get("BISON_MODEL", "/models/bison-1"), max_branch_tokens=32_768,
+                                    **flags)
     if v["engine"] == "fast":
         from fast_engine import FastDecisionEngine
         flags = {k: v[k] for k in ("slot_head", "maskless_prefill", "tokenize_once", "single_pass_max_tokens") if k in v}

@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bison-1 playground</title>
+<style>
+  :root {
+    --bg: #f4f2ec; --surface: #fffefb; --line: #dcd8cc; --text: #1d1c19; --muted: #6b675d;
+    --accent: #0f6b5c; --accent-soft: #d9ece7; --bar: #cfcabb; --warn: #9a3412; --warn-soft: #fbe9df;
+    --ok: #0f6b5c; --radius: 10px; --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151614; --surface: #1e201d; --line: #33362f; --text: #ecebe4; --muted: #a09d91;
+      --accent: #58c4ae; --accent-soft: #1d3a34; --bar: #454940; --warn: #f0a37e; --warn-soft: #3a241a; --ok: #58c4ae;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; padding: 22px 28px 0; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+  .pill { font-size: 13px; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
+  .pill.ready { color: var(--ok); border-color: var(--accent); }
+  .pill.bad { color: var(--warn); border-color: var(--warn); }
+  .intro { margin: 12px 28px 0; max-width: 980px; color: var(--muted); }
+  .intro b { color: var(--text); font-weight: 600; }
+  .intro ul { margin: 6px 0 0; padding-left: 20px; }
+  main { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 20px; padding: 20px 28px 40px; align-items: start; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px; }
+  .right { position: sticky; top: 16px; }
+  @media (max-width: 980px) { .right { position: static; } }
+  textarea, input[type=text], select {
+    width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 7px; padding: 8px 10px;
+  }
+  textarea { resize: vertical; min-height: 44px; }
+  textarea.mono, input.mono { font-family: var(--mono); font-size: 13.5px; }
+  textarea:focus, input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
+  code { font-family: var(--mono); font-size: 0.92em; background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+  button { font: inherit; cursor: pointer; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--text); padding: 7px 13px; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; padding: 9px 22px; }
+  button.primary:disabled { opacity: 0.5; cursor: default; }
+  button.ghost { border-color: transparent; color: var(--muted); padding: 4px 8px; }
+  button.ghost:hover { color: var(--warn); border-color: transparent; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  .toolbar select { width: auto; min-width: 230px; background: var(--surface); }
+  .toolbar .note { color: var(--muted); font-size: 13px; }
+  .pictures { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .pic { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .pic img { display: block; height: 112px; max-width: 220px; object-fit: contain; }
+  .pic .tag { position: absolute; left: 6px; bottom: 6px; font: 12px var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+  .pic button { position: absolute; right: 4px; top: 4px; padding: 0 7px; line-height: 20px; background: var(--surface); }
+  .drop { border: 1.5px dashed var(--line); border-radius: 8px; height: 112px; min-width: 150px; padding: 0 16px; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 13px; cursor: pointer; background: transparent; }
+  .drop.over { border-color: var(--accent); color: var(--accent); }
+  .question { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--bg); }
+  .question .row { margin-bottom: 8px; }
+  .question input.qid { width: 150px; background: var(--surface); }
+  .question select { width: 190px; background: var(--surface); }
+  .question textarea { background: var(--surface); }
+  .question .spacer { flex: 1; }
+  .result { padding: 12px 0; border-top: 1px solid var(--line); }
+  .result:first-child { border-top: 0; padding-top: 0; }
+  .result .head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .result .qid { font: 600 13.5px var(--mono); }
+  .result .ask { color: var(--muted); font-size: 13.5px; }
+  .result .answer { font-size: 17px; font-weight: 600; margin: 4px 0 8px; }
+  .result .expected { font-size: 12.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .result .expected.hit { color: var(--ok); border-color: var(--accent); }
+  .result .expected.miss { color: var(--warn); border-color: var(--warn); }
+  .bar { display: grid; grid-template-columns: minmax(70px, 34%) 1fr 58px; gap: 10px; align-items: center; font-size: 13.5px; margin: 3px 0; }
+  .bar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar .track { height: 10px; background: var(--bg); border-radius: 5px; overflow: hidden; border: 1px solid var(--line); }
+  .bar .fill { height: 100%; background: var(--bar); }
+  .bar.top .fill { background: var(--accent); }
+  .bar.top .name, .bar.top .pct { font-weight: 600; }
+  .bar .pct { text-align: right; font-variant-numeric: tabular-nums; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 12px; }
+  .error { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; white-space: pre-wrap; }
+  .empty { color: var(--muted); }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  pre { font: 12.5px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px; overflow: auto; max-height: 320px; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>bison-1 playground</h1>
+  <span id="status" class="pill">connecting…</span>
+</header>
+<div class="intro">
+  <b>bison-1 is a decision model: it answers questions, it does not write text.</b>
+  You give it a <b>state</b> (the situation, as text and optionally pictures) and one or more <b>questions</b>.
+  In a single pass it returns a probability for every option of every question.
+  <ul>
+    <li><b>Yes / no</b>: one probability that the answer is yes.</li>
+    <li><b>Choice</b>: one of the options you name. Each gets a probability.</li>
+    <li><b>Score</b>: ordered levels, lowest first. You get a probability per level and the expected level.</li>
+  </ul>
+</div>
+
+<main>
+  <div class="left">
+    <div class="toolbar">
+      <label for="example">Example</label>
+      <select id="example"></select>
+      <span id="exampleNote" class="note"></span>
+    </div>
+
+    <section>
+      <h2>State</h2>
+      <textarea id="state" class="mono" rows="7" spellcheck="false" aria-label="State"></textarea>
+      <p class="hint">Plain text, or JSON. A picture appears in the state as <code>&lt;image:1&gt;</code>; move the tag to where the picture belongs.</p>
+      <div class="pictures" id="pictures">
+        <button type="button" class="drop" id="drop">Add pictures<br>click, drop or paste</button>
+      </div>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+    </section>
+
+    <section>
+      <h2>Questions</h2>
+      <div id="questions"></div>
+      <button type="button" id="addQuestion">Add a question</button>
+    </section>
+
+    <div class="row">
+      <button type="button" class="primary" id="run" disabled>Ask</button>
+      <span class="hint" style="margin:0">Ctrl + Enter</span>
+    </div>
+  </div>
+
+  <div class="right">
+    <section>
+      <h2>Answers</h2>
+      <div id="error" class="error" hidden></div>
+      <div id="results"><p class="empty">The answers appear here.</p></div>
+      <div id="meta" class="meta"></div>
+      <details>
+        <summary>Request and response as JSON</summary>
+        <pre id="rawRequest"></pre>
+        <pre id="rawResponse"></pre>
+      </details>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const TYPES = { noul: "Yes / no", choice: "Choice", score: "Score" };
+const PLACEHOLDER = {
+  choice: "One option per line, as  name: what it means\nbilling: Charges, refunds, invoices\ntechnical: App or site faults",
+  score: "One level per line, lowest first\nCan wait\nToday\nBlocking the customer now",
+};
+let pictures = [];        // data: URIs, in the order of their <image:N> tags
+let examples = [];
+let expected = {};        // known answers of the loaded example, until it is edited
+let ready = false, busy = false, firstRun = true;
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  node.append(...children);
+  return node;
+}
+
+// ---------------------------------------------------------------- status
+async function poll() {
+  const status = $("status");
+  try {
+    const info = await (await fetch("/api/info")).json();
+    if (info.error) {
+      status.textContent = "The model did not load: " + info.error;
+      status.className = "pill bad";
+      return;
+    }
+    if (!info.ready) {
+      status.textContent = `loading the model… ${Math.round(info.waited_s)} s`;
+      setTimeout(poll, 1000);
+      return;
+    }
+    const where = info.exact ? "released weights, streamed from RAM" : `${info.weights}, all on the GPU`;
+    status.textContent = `ready · ${where} · ${info.vram_gib} GiB of VRAM`;
+    status.className = "pill ready";
+    ready = true;
+    updateRun();
+    if (firstRun) { firstRun = false; ask(); }
+  } catch (e) {
+    status.textContent = "The server is not answering. Is `docker compose up bison-ui` running?";
+    status.className = "pill bad";
+    setTimeout(poll, 2000);
+  }
+}
+
+function updateRun() { $("run").disabled = !ready || busy; $("run").textContent = busy ? "Asking…" : "Ask"; }
+
+// ---------------------------------------------------------------- pictures
+function renderPictures() {
+  const box = $("pictures");
+  box.querySelectorAll(".pic").forEach((n) => n.remove());
+  pictures.forEach((uri, i) => {
+    box.insertBefore(el("div", { class: "pic" },
+      el("img", { src: uri, alt: `picture ${i + 1}` }),
+      el("span", { class: "tag", text: `<image:${i + 1}>` }),
+      el("button", { type: "button", title: "Remove this picture", "aria-label": `Remove picture ${i + 1}`,
+                     text: "×", onclick: () => removePicture(i) })), $("drop"));
+  });
+}
+
+function addTag(n) {
+  const state = $("state");
+  if (state.value.includes(`<image:${n}>`)) return;
+  const text = state.value.trim();
+  let parsed = null;
+  if (text.startsWith("{")) { try { parsed = JSON.parse(text); } catch (e) { parsed = null; } }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {   // keep JSON valid: add a field
+    parsed[`picture_${n}`] = `<image:${n}>`;
+    state.value = JSON.stringify(parsed, null, 2);
+  } else {
+    state.value = (state.value.replace(/\s+$/, "") + `\n<image:${n}>`).replace(/^\n/, "");
+  }
+}
+
+function removePicture(i) {
+  const state = $("state");
+  let text = state.value.replace(new RegExp(`\\s*<image:${i + 1}>`, "g"), "");
+  for (let n = i + 2; n <= pictures.length; n++) text = text.replaceAll(`<image:${n}>`, `<image:${n - 1}>`);
+  state.value = text;
+  pictures.splice(i, 1);
+  edited();
+  renderPictures();
+}
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+// The model resizes every picture to about 1.3 megapixels, so anything much larger only makes the request bigger.
+async function prepare(file) {
+  const uri = await readFile(file);
+  const img = new Image();
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error("not a picture")); img.src = uri; });
+  const side = Math.max(img.naturalWidth, img.naturalHeight);
+  const plain = ["image/png", "image/jpeg", "image/webp"].includes(file.type);
+  if (plain && side <= 2048) return uri;
+  const k = Math.min(1, 2048 / side);
+  const canvas = el("canvas", { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  return k < 1 ? canvas.toDataURL("image/jpeg", 0.92) : canvas.toDataURL("image/png");
+}
+
+async function addFiles(files) {
+  for (const file of files) {
+    if (!file.type.startsWith("image/")) continue;
+    try {
+      pictures.push(await prepare(file));
+      addTag(pictures.length);
+    } catch (e) { showError(`Could not read ${file.name || "the picture"}.`); }
+  }
+  edited();
+  renderPictures();
+}
+
+// ---------------------------------------------------------------- questions
+function criteriaText(q) {
+  if (q.type === "choice") return Object.entries(q.criteria || {}).map(([k, v]) => (v ? `${k}: ${v}` : k)).join("\n");
+  if (q.type === "score") return (q.criteria || []).join("\n");
+  return "";
+}
+
+function addQuestion(id, q) {
+  const type = el("select", { class: "qtype", "aria-label": "Question type" },
+    ...Object.entries(TYPES).map(([k, v]) => el("option", { value: k, text: v })));
+  type.value = q.type;
+  const criteria = el("textarea", { class: "qcriteria", rows: "3", spellcheck: "false", "aria-label": "Options" });
+  criteria.value = criteriaText(q);
+  const sync = () => { criteria.hidden = type.value === "noul"; criteria.placeholder = PLACEHOLDER[type.value] || ""; };
+  type.addEventListener("change", sync);
+  sync();
+  const ask = el("textarea", { class: "qask", rows: "2", placeholder: "The question", "aria-label": "Question" });
+  ask.value = q.instructions || "";
+  const card = el("div", { class: "question" },
+    el("div", { class: "row" },
+      el("input", { class: "qid mono", type: "text", value: id, placeholder: "name", "aria-label": "Question name" }),
+      type, el("span", { class: "spacer" }),
+      el("button", { type: "button", class: "ghost", text: "Remove", onclick: () => { card.remove(); edited(); } })),
+    ask, criteria);
+  criteria.style.marginTop = "8px";
+  $("questions").append(card);
+}
+
+function readQuestions() {
+  const out = {};
+  for (const card of $("questions").children) {
+    const id = card.querySelector(".qid").value.trim();
+    const type = card.querySelector(".qtype").value;
+    const lines = card.querySelector(".qcriteria").value.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!id) throw new Error("Every question needs a name.");
+    if (id in out) throw new Error(`Two questions are named "${id}".`);
+    const q = { type, instructions: card.querySelector(".qask").value.trim() };
+    if (type === "choice") {
+      q.criteria = {};
+      for (const line of lines) {
+        const cut = line.indexOf(":");
+        const name = (cut < 0 ? line : line.slice(0, cut)).trim();
+        q.criteria[name] = cut < 0 ? name : line.slice(cut + 1).trim();
+      }
+      if (Object.keys(q.criteria).length < 2) throw new Error(`"${id}" needs at least two options, one per line.`);
+    } else if (type === "score") {
+      if (lines.length < 2) throw new Error(`"${id}" needs at least two levels, one per line.`);
+      q.criteria = lines;
+    }
+    out[id] = q;
+  }
+  if (!Object.keys(out).length) throw new Error("Add at least one question.");
+  return out;
+}
+
+// ---------------------------------------------------------------- examples
+function loadExample(i) {
+  const ex = examples[i];
+  $("state").value = typeof ex.state === "string" ? ex.state : JSON.stringify(ex.state, null, 2);
+  pictures = [...ex.media];
+  $("questions").replaceChildren();
+  for (const [id, q] of Object.entries(ex.questions)) addQuestion(id, q);
+  expected = { ...ex.expected };
+  $("exampleNote").textContent = ex.note;
+  renderPictures();
+}
+
+function edited() { expected = {}; }
+
+// ---------------------------------------------------------------- asking
+function readState() {
+  let text = $("state").value;
+  const tags = [...text.matchAll(/<image:(\d+)>/g)].map((m) => Number(m[1]));
+  const extra = tags.find((n) => n < 1 || n > pictures.length);
+  if (extra !== undefined) {
+    throw new Error(`The state mentions <image:${extra}> but ${pictures.length} picture(s) are attached.`);
+  }
+  for (let n = 1; n <= pictures.length; n++) if (!tags.includes(n)) { addTag(n); text = $("state").value; }
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) { try { return JSON.parse(trimmed); } catch (e) { /* plain text */ } }
+  return text;
+}
+
+function showError(message) { $("error").textContent = message; $("error").hidden = !message; }
+
+async function ask() {
+  if (!ready || busy) return;
+  let body;
+  try {
+    body = { state: readState(), questions: readQuestions(), media: pictures.map((data) => ({ type: "image", data })) };
+  } catch (e) { showError(e.message); return; }
+  showError("");
+  busy = true; updateRun();
+  const shown = { ...body, media: body.media.map((m) => ({ type: "image", data: m.data.slice(0, 40) + "…" })) };
+  $("rawRequest").textContent = "POST /api/decide\n" + JSON.stringify(shown, null, 2);
+  try {
+    const res = await fetch("/api/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json();
+    $("rawResponse").textContent = JSON.stringify(data, null, 2);
+    if (!res.ok) { showError(data.error || `The server answered ${res.status}.`); return; }
+    render(body.questions, data);
+  } catch (e) {
+    showError("The request failed: " + e.message);
+  } finally { busy = false; updateRun(); }
+}
+
+const pct = (p) => (p >= 0.9995 ? "100%" : p < 0.0005 ? "0%" : (100 * p).toFixed(1) + "%");
+
+function bar(name, p, top) {
+  return el("div", { class: "bar" + (top ? " top" : "") },
+    el("span", { class: "name", title: name, text: name }),
+    el("span", { class: "track" }, el("span", { class: "fill", style: `display:block;width:${(100 * p).toFixed(2)}%` })),
+    el("span", { class: "pct", text: pct(p) }));
+}
+
+function render(questions, data) {
+  const box = $("results");
+  box.replaceChildren();
+  for (const [id, a] of Object.entries(data.answers)) {
+    const q = questions[id] || {};
+    let answer, bars = [];
+    if (a.type === "noul") {
+      answer = a.noul >= 0.5 ? "yes" : "no";
+      bars = [bar("yes", a.noul, a.noul >= 0.5), bar("no", 1 - a.noul, a.noul < 0.5)];
+    } else if (a.type === "choice") {
+      answer = a.choice;
+      bars = Object.entries(a.probabilities).map(([k, p]) => bar(k, p, k === a.choice));
+    } else {
+      const best = Object.entries(a.probabilities).reduce((x, y) => (y[1] > x[1] ? y : x))[0];
+      answer = `${a.legend[best]}`;
+      bars = Object.entries(a.probabilities).map(([k, p]) => bar(`${k} · ${a.legend[k]}`, p, k === best));
+      bars.push(el("div", { class: "hint", text: `expected level ${a.score.toFixed(2)} on a scale of 0 to ${Object.keys(a.legend).length - 1}` }));
+    }
+    const head = el("div", { class: "head" }, el("span", { class: "qid", text: id }), el("span", { class: "ask", text: q.instructions || "" }));
+    const line = el("div", { class: "answer", text: answer });
+    if (id in expected) {
+      const hit = String(expected[id]) === String(a.type === "noul" ? answer : a.choice);
+      head.append(el("span", { class: "expected " + (hit ? "hit" : "miss"), text: `known answer: ${expected[id]}` }));
+    }
+    box.append(el("div", { class: "result" }, head, line, ...bars));
+  }
+  const n = pictures.length;
+  const parts = [`${data.ms.toFixed(0)} ms`, `${data.tokens} tokens`];
+  if (data.media) parts.push(`${n} picture${n === 1 ? "" : "s"} = ${data.media.soft_tokens} of those tokens`);
+  parts.push(`VRAM peak ${data.vram_peak_gib} GiB`);
+  $("meta").textContent = parts.join(" · ");
+}
+
+// ---------------------------------------------------------------- wiring
+$("run").addEventListener("click", ask);
+$("addQuestion").addEventListener("click", () => { addQuestion(`q${$("questions").children.length + 1}`, { type: "noul", instructions: "" }); edited(); });
+$("example").addEventListener("change", (e) => { loadExample(Number(e.target.value)); ask(); });
+$("drop").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", (e) => { addFiles([...e.target.files]); e.target.value = ""; });
+for (const name of ["dragenter", "dragover"]) $("drop").addEventListener(name, (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+for (const name of ["dragleave", "drop"]) $("drop").addEventListener(name, (e) => { e.preventDefault(); $("drop").classList.remove("over"); });
+$("drop").addEventListener("drop", (e) => addFiles([...e.dataTransfer.files]));
+document.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); ask(); } });
+$("state").addEventListener("input", edited);
+$("questions").addEventListener("input", edited);
+
+(async () => {
+  try {
+    examples = await (await fetch("/api/examples")).json();
+    examples.forEach((ex, i) => $("example").append(el("option", { value: String(i), text: ex.name })));
+    loadExample(0);
+  } catch (e) { showError("Could not load the examples from the server."); }
+  poll();
+})();
+</script>
+</body>
+</html>
