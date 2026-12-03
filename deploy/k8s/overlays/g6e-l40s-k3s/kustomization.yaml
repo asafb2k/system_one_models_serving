@@ -1,0 +1,57 @@
+# bison-1 on the turnkey single-node K3s instance that deploy/bootstrap-g6e.sh (or the CloudFormation stack)
+# sets up. ArgoCD deploys this path: argocd/k3s/bison-1.yaml, through argocd/k3s-root-app.yaml.
+#
+# What bootstrap provides and this overlay relies on:
+#   * the NVMe instance store mounted at /mnt/nvme               (models-hostpath-nvme)
+#   * the node label bison-1/accelerator=l40s                    (nodeSelector below; K3s does not set the
+#                                                                 instance-type label EKS nodes carry)
+#   * the nvidia containerd runtime K3s registers                (runtimeclass-nvidia)
+#   * Traefik, bundled with K3s, with a 300 s read timeout       (ingress-traefik)
+#   * the Secrets bison-1-secrets and bison-1-registry, and the optional ConfigMap bison-1-local
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Repeated from the base so that it also covers what the components add (Ingress, Job, ...).
+namespace: bison-1
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: bison-1
+      app.kubernetes.io/part-of: system-one
+    includeSelectors: false
+
+resources:
+  - ../../base
+
+components:
+  - ../../components/models-hostpath-nvme
+  - ../../components/runtimeclass-nvidia
+  - ../../components/size-2xlarge
+  # No pre-built artifact is published yet, so the first start builds it on the node from the released BF16
+  # weights. Remove this line once a published artifact is configured (BISON_ARTIFACT_S3_URI in the
+  # bison-1-local ConfigMap, or in a configMapGenerator merge here).
+  - ../../components/build-from-bf16
+  - ../../components/ingress-traefik
+  - ../../components/smoke-hook
+  # - ../../components/size-4xlarge           # instead of size-2xlarge, on g6e.4xlarge
+  # - ../../components/servicemonitor         # after installing the Prometheus Operator
+
+images:
+  - name: bison-1
+    newName: ghcr.io/asafb2k/bison-1-g6e
+    newTag: latest
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            nodeSelector:
+              bison-1/accelerator: l40s

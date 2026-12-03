@@ -1,0 +1,34 @@
+# Weights on the node's instance-store NVMe, through a hostPath. This is the fast path on g6e: the artifact is
+# read at NVMe speed, survives pod restarts and reboots, and costs nothing extra.
+#
+# The instance store is wiped when the instance is stopped and started, so this directory is a cache: the init
+# container notices the missing artifact and fetches it again.
+#
+# The node must mount its NVMe at /mnt/nvme before the kubelet starts, and /mnt/nvme/bison/models must exist and
+# belong to uid 10001: the init container writes the weights there and does not run as root, and fsGroup does not
+# apply to a hostPath. deploy/bootstrap-g6e.sh installs a systemd unit that does both on every boot. On EKS, do
+# it in the node's user data (for example nodeadm's `instance.localStorage.strategy: RAID0`, a bind mount to
+# /mnt/nvme, and `install -d -o 10001 -g 10001 /mnt/nvme/bison/models`).
+# The type is Directory, not DirectoryOrCreate: on a node that was not prepared the pod fails to start with that
+# reason, instead of the kubelet creating a root-owned directory on the root volume.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: models
+                emptyDir: null
+                hostPath:
+                  path: /mnt/nvme/bison/models
+                  type: Directory

@@ -1,0 +1,73 @@
+# bison-1 on an existing cluster (EKS or any Kubernetes with g6e / L40S nodes), managed by ArgoCD.
+#
+#   kubectl apply -n argocd -f argocd/bison-1-app.yaml
+#
+# Before the first sync:
+#   * the Secret bison-1-secrets must exist in namespace bison-1 (deploy/k8s/base/secret.example.yaml), or the
+#     external-secret component must be enabled in the overlay
+#   * while this repository is private, ArgoCD needs credentials for it (Settings > Repositories)
+#
+# ArgoCD then keeps the cluster equal to deploy/k8s/overlays/g6e-l40s on `main`: it applies changes, removes
+# what was deleted from Git (prune) and reverts manual edits (selfHeal).
+#
+# Sync waves, from the annotations on the manifests:
+#   -2  Namespace, NetworkPolicy
+#   -1  ConfigMap, ServiceAccount, ExternalSecret, PersistentVolumeClaim, StorageClass, RuntimeClass
+#    0  Deployment, Services       waits here until /readyz passes, i.e. until the model is warm in VRAM
+#    1  Ingress, Middleware        so the API is published only once it can answer
+#    2  ServiceMonitor
+#   PostSync  the smoke Job: live /v1/systemone requests (sentiment and a Tic-Tac-Toe position)
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: bison-1
+  namespace: argocd
+spec:
+  description: bison-1 decision model server on NVIDIA L40S (AWS g6e)
+  sourceRepos:
+    - https://github.com/asafb2k/system_one_models_serving.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: bison-1
+  # The only cluster-scoped kinds the manifests contain.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: node.k8s.io
+      kind: RuntimeClass
+    - group: storage.k8s.io
+      kind: StorageClass
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bison-1
+  namespace: argocd
+  # Deleting the Application deletes what it deployed, the namespace and its Secret included.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: bison-1
+  source:
+    repoURL: https://github.com/asafb2k/system_one_models_serving.git
+    targetRevision: main
+    path: deploy/k8s/overlays/g6e-l40s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: bison-1
+  revisionHistoryLimit: 10
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - PruneLast=true
+    # The Deployment can exceed one attempt on a new node (artifact pull or build); a failed sync is retried.
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

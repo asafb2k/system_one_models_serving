@@ -1,0 +1,55 @@
+# bison-1 on the turnkey K3s instance. Part of argocd/k3s-root-app.yaml; the Application for an existing cluster
+# is argocd/bison-1-app.yaml, which explains the sync waves. Only one of the two belongs on a cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: bison-1
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: bison-1 decision model server on NVIDIA L40S (AWS g6e), single-node K3s
+  sourceRepos:
+    - https://github.com/asafb2k/system_one_models_serving.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: bison-1
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: node.k8s.io
+      kind: RuntimeClass
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bison-1
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: bison-1
+  source:
+    repoURL: https://github.com/asafb2k/system_one_models_serving.git
+    targetRevision: main
+    path: deploy/k8s/overlays/g6e-l40s-k3s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: bison-1
+  revisionHistoryLimit: 10
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - PruneLast=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

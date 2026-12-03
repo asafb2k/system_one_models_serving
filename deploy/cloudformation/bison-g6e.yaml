@@ -1,0 +1,458 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  bison-1 (31B decision model) on one AWS g6e instance (NVIDIA L40S, 48 GB): single-node K3s with ArgoCD, an HTTPS
+  API and dashboard on an Elastic IP. The stack completes when the model answers its smoke test.
+
+# One click:
+#
+#   aws cloudformation deploy --stack-name bison-1 --capabilities CAPABILITY_IAM \
+#     --template-file deploy/cloudformation/bison-g6e.yaml \
+#     --parameter-overrides VpcId=vpc-... SubnetId=subnet-... GitHubToken=ghp_...
+#
+# or upload this file in the CloudFormation console (Create stack > Upload a template file).
+# The instance clones the repository and runs deploy/g6e-userdata.sh, which runs deploy/bootstrap-g6e.sh.
+# The first start downloads the released weights and builds the serving artifact on the instance, so expect the
+# stack to take 20 to 40 minutes; with ArtifactS3Uri set it is closer to 10.
+#
+# Read the result:
+#   aws cloudformation describe-stacks --stack-name bison-1 --query 'Stacks[0].Outputs' --output table
+#   the API key, dashboard password and ArgoCD password are in the secret named by CredentialsSecretArn.
+#
+# Who may read that secret:
+#   * you, with your own AWS credentials (the ReadCredentialsCommand output)
+#   * the instance, only while it bootstraps: the access is a separate managed policy (BootstrapSecretsPolicy)
+#     that the instance detaches from its own role once the model has passed its smoke test. In steady state
+#     the instance role can signal this stack, use Session Manager and read the artifact bucket, nothing else.
+#   * the pods, never: the metadata hop limit is 1, so a container cannot obtain the instance role at all, and
+#     the NetworkPolicy of the server pod has no route to the metadata service either.
+# CloudFormation's drift detection reports the detached policy as drift. That is the intended state.
+#
+# Every parameter that reaches the instance is restricted to a safe alphabet (AllowedPattern), is written to a
+# root-only settings file as plain KEY=VALUE text, and is read from there without the shell evaluating it.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Instance}
+        Parameters: [InstanceType, AmiId, RootVolumeSizeGiB, KeyName]
+      - Label: {default: Network}
+        Parameters: [VpcId, SubnetId, ApiCidr, AdminCidr]
+      - Label: {default: Source}
+        Parameters: [RepoUrl, RepoRevision, GitHubUser, GitHubToken]
+      - Label: {default: Weights}
+        Parameters: [ArtifactS3Uri, HfToken]
+      - Label: {default: "TLS (optional)"}
+        Parameters: [DomainName, AcmeEmail]
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: g6e.2xlarge
+    AllowedValues: [g6e.2xlarge, g6e.4xlarge]
+    Description: >-
+      Both have one L40S. g6e.2xlarge (8 vCPU, 64 GiB) is enough. For g6e.4xlarge (16 vCPU, 128 GiB) also switch
+      the overlay deploy/k8s/overlays/g6e-l40s-k3s to the size-4xlarge component, or the extra cores stay unused.
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
+    Description: >-
+      AWS Deep Learning Base GPU AMI (Ubuntu 24.04), which carries the NVIDIA driver and container toolkit.
+      The default is the public SSM parameter that always names the latest one in this Region.
+  RootVolumeSizeGiB:
+    Type: Number
+    Default: 100
+    MinValue: 80
+    Description: Root EBS volume (gp3). Holds the OS, K3s and the container image; the weights go to the NVMe instance store.
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Optional EC2 key pair for SSH. Leave empty and use Session Manager (see the ConnectCommand output).
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet of that VPC (one whose route table has an internet gateway) in a zone that offers g6e.
+  ApiCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    Description: Who may reach the API and the dashboard on port 443. Every request also needs the API key or the dashboard password.
+  AdminCidr:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    Description: >-
+      Who may reach the ArgoCD UI (port 30443) and, with KeyName, SSH. For example 203.0.113.7/32. Empty keeps
+      both closed.
+  RepoUrl:
+    Type: String
+    Default: https://github.com/asafb2k/system_one_models_serving.git
+    AllowedPattern: ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)+$
+    ConstraintDescription: an https:// URL of letters, digits, dots, dashes, underscores, tildes and slashes
+    MaxLength: 255
+    Description: HTTPS URL of the Git repository ArgoCD deploys from.
+  RepoRevision:
+    Type: String
+    Default: main
+    AllowedPattern: ^[A-Za-z0-9][A-Za-z0-9._/-]*$
+    ConstraintDescription: a branch or tag name of letters, digits, dots, dashes, underscores and slashes
+    MaxLength: 128
+    Description: Branch or tag to deploy. The ArgoCD Applications in the repository name their own revision (main).
+  GitHubUser:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[A-Za-z0-9-]*$
+    ConstraintDescription: a GitHub account name (letters, digits and dashes)
+    MaxLength: 39
+    Description: Account the token belongs to. Empty uses the owner in RepoUrl.
+  GitHubToken:
+    Type: String
+    NoEcho: true
+    Default: ""
+    AllowedPattern: ^[A-Za-z0-9_]*$
+    ConstraintDescription: a GitHub token (letters, digits and underscores)
+    MaxLength: 255
+    Description: >-
+      Token with read access to the repository contents and to its GHCR package. Needed while they are private.
+      Stored in the stack's Secrets Manager secret, never in user data.
+  HfToken:
+    Type: String
+    NoEcho: true
+    Default: ""
+    AllowedPattern: ^[A-Za-z0-9_]*$
+    ConstraintDescription: a Hugging Face token (letters, digits and underscores)
+    MaxLength: 255
+    Description: Optional Hugging Face token, only for gated or private weights.
+  ArtifactS3Uri:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9._=/-]*)?$
+    ConstraintDescription: s3://bucket/prefix/ with a prefix of letters, digits, dots, dashes, underscores, = and slashes
+    MaxLength: 512
+    Description: >-
+      Optional s3://bucket/prefix/ of a pre-built weight artifact. The instance gets read access to that bucket
+      and pulls ~30 GiB onto its NVMe before the pod starts, instead of downloading 61 GiB and building.
+  DomainName:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$
+    ConstraintDescription: a DNS name such as bison.example.com
+    MaxLength: 253
+    Description: >-
+      Optional DNS name for a Let's Encrypt certificate. Point its A record at the PublicIp output as soon as the
+      Elastic IP exists; the certificate is issued once the name resolves. Empty serves a self-signed certificate.
+  AcmeEmail:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^[A-Za-z0-9._%+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$
+    ConstraintDescription: an e-mail address
+    MaxLength: 254
+    Description: E-mail for the Let's Encrypt account. Required together with DomainName.
+
+Rules:
+  DomainNeedsEmail:
+    RuleCondition: !Not [!Equals [!Ref DomainName, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref AcmeEmail, ""]]
+        AssertDescription: AcmeEmail is required when DomainName is set.
+
+Conditions:
+  HasKey: !Not [!Equals [!Ref KeyName, ""]]
+  HasAdminCidr: !Not [!Equals [!Ref AdminCidr, ""]]
+  HasAdminSsh: !And [!Condition HasKey, !Condition HasAdminCidr]
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+  HasArtifact: !Not [!Equals [!Ref ArtifactS3Uri, ""]]
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: bison-1 API and dashboard (443), ArgoCD UI for administrators
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: API and dashboard (HTTPS)
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref ApiCidr
+        - !If
+          - HasDomain
+          - Description: Let's Encrypt HTTP-01 validation, which comes from changing addresses
+            IpProtocol: tcp
+            FromPort: 80
+            ToPort: 80
+            CidrIp: 0.0.0.0/0
+          - !Ref AWS::NoValue
+        - !If
+          - HasAdminCidr
+          - Description: ArgoCD UI
+            IpProtocol: tcp
+            FromPort: 30443
+            ToPort: 30443
+            CidrIp: !Ref AdminCidr
+          - !Ref AWS::NoValue
+        - !If
+          - HasAdminSsh
+          - Description: SSH
+            IpProtocol: tcp
+            FromPort: 22
+            ToPort: 22
+            CidrIp: !Ref AdminCidr
+          - !Ref AWS::NoValue
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-bison-1
+
+  # Generates the API key; carries the tokens the instance needs. After a successful bootstrap the instance adds
+  # the dashboard password, the ArgoCD password and the URLs, and then gives up its access to the secret.
+  # The three parameters in the template below are restricted to letters, digits, dashes and underscores
+  # (AllowedPattern), so none of them can break out of its JSON string.
+  CredentialsSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub bison-1/${AWS::StackName}
+      Description: bison-1 API key, dashboard and ArgoCD passwords, and the tokens used at bootstrap
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"GITHUB_USER": "${GitHubUser}", "GITHUB_TOKEN": "${GitHubToken}", "HF_TOKEN": "${HfToken}"}'
+        GenerateStringKey: BISON_API_KEY
+        PasswordLength: 48
+        ExcludePunctuation: true
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      # What the instance keeps for its whole life. No Secrets Manager action is in here: see
+      # BootstrapSecretsPolicy below.
+      Policies:
+        - PolicyName: bison-1-runtime
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SignalOwnStack
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Ref AWS::StackId
+        - !If
+          - HasArtifact
+          - PolicyName: bison-1-artifact-read
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Sub
+                    - arn:${AWS::Partition}:s3:::${Bucket}
+                    - Bucket: !Select [2, !Split ["/", !Ref ArtifactS3Uri]]
+                - Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub
+                    - arn:${AWS::Partition}:s3:::${Bucket}/*
+                    - Bucket: !Select [2, !Split ["/", !Ref ArtifactS3Uri]]
+          - !Ref AWS::NoValue
+
+  # Bootstrap only: the instance reads its tokens from the stack's secret and writes the generated passwords
+  # back. deploy/g6e-userdata.sh detaches this policy from the role as its last step, so that a process on the
+  # instance, or a container that somehow obtained the instance role, cannot read or replace the API key, the
+  # dashboard and ArgoCD passwords or the GitHub and Hugging Face tokens afterwards.
+  BootstrapSecretsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: bison-1 bootstrap - read and update the stack secret. The instance detaches it when the bootstrap is done.
+      Roles: [!Ref InstanceRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadAndUpdateOwnSecret
+            Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:PutSecretValue
+              - secretsmanager:DescribeSecret
+            Resource: !Ref CredentialsSecret
+
+  # The one IAM action the instance may take: detach exactly that policy from exactly its own role. It can
+  # only ever lower the role's permissions.
+  BootstrapDetachPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: bison-1-drop-bootstrap-access
+      Roles: [!Ref InstanceRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DetachBootstrapSecretsPolicy
+            Effect: Allow
+            Action: iam:DetachRolePolicy
+            Resource: !GetAtt InstanceRole.Arn
+            Condition:
+              ArnEquals:
+                iam:PolicyARN: !Ref BootstrapSecretsPolicy
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-bison-1
+
+  # The address is attached to a network interface before the instance exists, so the instance has it, and
+  # internet access through it, from its first second.
+  NetworkInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      SubnetId: !Ref SubnetId
+      GroupSet: [!Ref SecurityGroup]
+      Description: bison-1 instance
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-bison-1
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIp.AllocationId
+      NetworkInterfaceId: !Ref NetworkInterface
+
+  Instance:
+    Type: AWS::EC2::Instance
+    # The two policies are separate resources, so the instance must not boot before they are attached.
+    DependsOn: [ElasticIpAssociation, BootstrapSecretsPolicy, BootstrapDetachPolicy]
+    # CREATE_COMPLETE only after deploy/g6e-userdata.sh signals that the model passed its smoke test.
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT90M
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      KeyName: !If [HasKey, !Ref KeyName, !Ref AWS::NoValue]
+      NetworkInterfaces:
+        - NetworkInterfaceId: !Ref NetworkInterface
+          DeviceIndex: "0"
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: !Ref RootVolumeSizeGiB
+            Encrypted: true
+            DeleteOnTermination: true
+      MetadataOptions:
+        HttpTokens: required
+        # 1: the token response does not survive the extra hop into a container's network namespace, so no pod
+        # can use the instance role. The host pulls the weight artifact from S3 itself (bootstrap-g6e.sh).
+        HttpPutResponseHopLimit: 1
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-bison-1
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # Writes the settings, clones the repository and hands over to deploy/g6e-userdata.sh.
+          # No secret is in this script: the tokens are read from Secrets Manager with the instance role.
+          # Stack parameters appear in exactly one place, the settings file below. It is written through a
+          # quoted here-document and read back with sed, so no parameter text is ever evaluated by the shell.
+          set -uo pipefail
+          LOG=/var/log/bison-bootstrap.log
+          touch "$LOG" && chmod 600 "$LOG"
+          exec >> "$LOG" 2>&1
+
+          mkdir -p /etc/bison /opt/bison
+          cat > /etc/bison/bootstrap.env <<'SETTINGS'
+          AWS_REGION=${AWS::Region}
+          CFN_STACK_NAME=${AWS::StackName}
+          CFN_RESOURCE=Instance
+          BISON_SECRET_ARN=${CredentialsSecret}
+          BISON_REPO_URL=${RepoUrl}
+          BISON_REVISION=${RepoRevision}
+          BISON_PUBLIC_IP=${ElasticIp.PublicIp}
+          BISON_DOMAIN=${DomainName}
+          ACME_EMAIL=${AcmeEmail}
+          BISON_ARTIFACT_S3_URI=${ArtifactS3Uri}
+          BISON_INSTANCE_ROLE=${InstanceRole}
+          BISON_BOOTSTRAP_POLICY_ARN=${BootstrapSecretsPolicy}
+          SETTINGS
+          chmod 600 /etc/bison/bootstrap.env
+          setting() { sed -n "s/^$1=//p" /etc/bison/bootstrap.env | head -n 1; }
+          repo_url="$(setting BISON_REPO_URL)"
+          revision="$(setting BISON_REVISION)"
+
+          instance_id() {
+            local token
+            token="$(curl -fsS -m 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)"
+            curl -fsS -m 5 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/instance-id
+          }
+          fail() {
+            echo "FAILED: $*"
+            aws cloudformation signal-resource --region '${AWS::Region}' --stack-name '${AWS::StackName}' \
+              --logical-resource-id Instance --unique-id "$(instance_id)" --status FAILURE
+            exit 1
+          }
+
+          for _ in $(seq 1 60); do
+            curl -fsS -m 5 -o /dev/null https://github.com && break
+            sleep 5
+          done
+          export DEBIAN_FRONTEND=noninteractive
+          command -v aws >/dev/null || snap install aws-cli --classic || fail "the AWS CLI is missing"
+          command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git; } || fail "could not install git"
+
+          token="$(aws secretsmanager get-secret-value --region '${AWS::Region}' --secret-id '${CredentialsSecret}' \
+            --query SecretString --output text \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin).get("GITHUB_TOKEN", ""))')" \
+            || fail "could not read the stack's secret"
+          rm -rf /opt/bison/repo
+          if [ -n "$token" ]; then
+            git -c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 -w0)" \
+              clone --quiet --depth 1 --branch "$revision" -- "$repo_url" /opt/bison/repo \
+              || fail "could not clone $repo_url at $revision; check GitHubToken"
+          else
+            git clone --quiet --depth 1 --branch "$revision" -- "$repo_url" /opt/bison/repo \
+              || fail "could not clone $repo_url at $revision; a private repository needs GitHubToken"
+          fi
+          unset token
+
+          # From here deploy/g6e-userdata.sh reports the outcome to the stack itself.
+          exec bash /opt/bison/repo/deploy/g6e-userdata.sh
+
+Outputs:
+  DashboardUrl:
+    Description: The bison-1 dashboard. The browser asks for the dashboard password (any user name).
+    Value: !If [HasDomain, !Sub "https://${DomainName}/", !Sub "https://${ElasticIp.PublicIp}/"]
+  ApiUrl:
+    Description: "POST here with the header Authorization: Bearer <API key>."
+    Value: !If [HasDomain, !Sub "https://${DomainName}/v1/systemone", !Sub "https://${ElasticIp.PublicIp}/v1/systemone"]
+  ArgoCdUrl:
+    Description: ArgoCD UI (user admin). Reachable from AdminCidr only.
+    Value: !Sub https://${ElasticIp.PublicIp}:30443
+  PublicIp:
+    Description: Elastic IP of the instance. Point DomainName's A record here.
+    Value: !GetAtt ElasticIp.PublicIp
+  CredentialsSecretArn:
+    Description: >-
+      Secrets Manager secret with BISON_API_KEY, BISON_UI_PASSWORD and ARGOCD_PASSWORD. Read it with your own
+      credentials: the instance gives up its access once the bootstrap has finished.
+    Value: !Ref CredentialsSecret
+  ReadCredentialsCommand:
+    Description: Prints the API key and the passwords.
+    Value: !Sub aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${CredentialsSecret} --query SecretString --output text
+  ConnectCommand:
+    Description: A shell on the instance through Session Manager. The bootstrap log is /var/log/bison-bootstrap.log.
+    Value: !Sub aws ssm start-session --region ${AWS::Region} --target ${Instance}
+  InstanceId:
+    Value: !Ref Instance

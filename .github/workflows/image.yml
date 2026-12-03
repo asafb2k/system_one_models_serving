@@ -1,0 +1,137 @@
+# Builds Dockerfile.g6e and pushes it to GitHub Container Registry as ghcr.io/<owner>/bison-1-g6e.
+#
+# Tags: `latest` and `sha-<commit>` for main, the version for a `v*` tag. Pull requests build without pushing,
+# which also runs the Dockerfile's own checks (the kernel library loads, the server imports).
+#
+# Pinning. The overlays deploy `latest`, which a pod pulls when it starts. For rollouts that ArgoCD triggers by
+# itself, set the repository variable BISON_PIN_IMAGE to `true`: after each push to main this workflow then
+# writes the new image digest into both overlays and commits it, and ArgoCD rolls the pod to exactly that image.
+name: image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - Dockerfile.g6e
+      - Dockerfile.g6e.dockerignore
+      - scripts/*.py
+      - scripts/ui/**
+      - scripts/kernels/**
+      - third_party/qev/**
+      - .github/workflows/image.yml
+  pull_request:
+    paths:
+      - Dockerfile.g6e
+      - Dockerfile.g6e.dockerignore
+      - scripts/*.py
+      - scripts/kernels/**
+      - third_party/qev/**
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: bison-1-g6e
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.names.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The devel base image alone unpacks to about 18 GB; a hosted runner has less than that free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+
+      - name: Image name
+        id: names
+        run: echo "image=${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ steps.names.outputs.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long
+            type=semver,pattern={{version}}
+
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          file: Dockerfile.g6e
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VCS_REF=${{ github.sha }}
+          cache-from: type=registry,ref=${{ steps.names.outputs.image }}:buildcache
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}:buildcache,mode=max', steps.names.outputs.image) || '' }}
+          provenance: false
+
+      - name: Summary
+        if: github.event_name != 'pull_request'
+        run: |
+          {
+            echo "### bison-1-g6e"
+            echo
+            echo '```'
+            echo "${{ steps.names.outputs.image }}@${{ steps.build.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pin:
+    # Opt-in: writes the digest into the overlays so that ArgoCD rolls out exactly this image.
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.BISON_PIN_IMAGE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Pin the image digest in the overlays
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for overlay in deploy/k8s/overlays/g6e-l40s deploy/k8s/overlays/g6e-l40s-k3s; do
+            (cd "$overlay" && kustomize edit set image "bison-1=${IMAGE}@${DIGEST}")
+            kustomize build "$overlay" > /dev/null
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "the overlays already name ${DIGEST}"
+            exit 0
+          fi
+          git commit --quiet -am "Pin bison-1-g6e to ${DIGEST:0:19}"
+          # A commit pushed with GITHUB_TOKEN does not start another workflow run.
+          git push origin HEAD:main

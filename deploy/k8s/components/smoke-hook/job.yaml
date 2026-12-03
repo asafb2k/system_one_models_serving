@@ -1,0 +1,76 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bison-1-smoke
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    # The previous run is removed when the next one starts, so its log stays readable until then.
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bison-1
+        app.kubernetes.io/component: smoke
+    spec:
+      restartPolicy: Never
+      # The namespace's default account: no pull secret, no cloud role, no API token.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smoke
+          # A plain Python image: the script needs only the standard library, and a check that runs after every
+          # sync should not carry the model's code, its 8 GB image or its registry credentials.
+          image: python:3.12-slim
+          command: ["python", "/smoke/smoke.py", "--wait", "300"]
+          env:
+            - name: BISON_URL
+              value: http://bison-1:8010
+            - name: BISON_MGMT_URL
+              value: http://bison-1-mgmt:9010
+            - name: BISON_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bison-1-secrets
+                  key: BISON_API_KEY
+            # The profile the server was told to hold, from the same ConfigMap: the check fails when /readyz
+            # reports layers streamed from host memory or attention without the Triton kernels.
+            - name: BISON_REQUIRE_RESIDENT
+              valueFrom:
+                configMapKeyRef:
+                  name: bison-1-config
+                  key: BISON_REQUIRE_RESIDENT
+                  optional: true
+            - name: BISON_REQUIRE_FAST_ATTN
+              valueFrom:
+                configMapKeyRef:
+                  name: bison-1-config
+                  key: BISON_REQUIRE_FAST_ATTN
+                  optional: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: smoke
+              mountPath: /smoke
+              readOnly: true
+      volumes:
+        - name: smoke
+          configMap:
+            name: bison-1-smoke

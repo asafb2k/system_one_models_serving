@@ -1,0 +1,75 @@
+# bison-1 on g6e nodes of an existing EKS / Kubernetes cluster. ArgoCD deploys this path: argocd/bison-1-app.yaml.
+#
+# Expected of the cluster:
+#   * g6e nodes (one L40S each) that advertise nvidia.com/gpu, i.e. the NVIDIA device plugin or GPU Operator
+#   * a Secret bison-1-secrets in namespace bison-1 (base/secret.example.yaml), or the external-secret component
+#   * for models-hostpath-nvme: the node's instance-store NVMe mounted at /mnt/nvme (see that component)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Repeated from the base so that it also covers what the components add (Ingress, Job, ...).
+namespace: bison-1
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: bison-1
+      app.kubernetes.io/part-of: system-one
+    includeSelectors: false
+
+resources:
+  - ../../base
+
+components:
+  # Weights: instance-store NVMe (fast, free), or swap for ../../components/models-pvc-ebs.
+  - ../../components/models-hostpath-nvme
+  - ../../components/size-2xlarge
+  # No pre-built artifact is published yet, so the first pod on a node builds it from the released BF16 weights
+  # on that node's GPU (a one-off of several minutes). Once BISON_ARTIFACT_S3_URI or BISON_ARTIFACT_HF_REPO
+  # below points at a published artifact, remove this line.
+  - ../../components/build-from-bf16
+  - ../../components/smoke-hook
+  # Optional, each needs something of the cluster; read the component's header before enabling it.
+  # - ../../components/ingress-alb            # AWS Load Balancer Controller, a host name and an ACM certificate
+  # - ../../components/servicemonitor         # Prometheus Operator CRDs
+  # - ../../components/external-secret        # External Secrets Operator and a ClusterSecretStore
+  # - ../../components/runtimeclass-nvidia    # only where nvidia is not containerd's default runtime
+  # - ../../components/size-4xlarge           # instead of size-2xlarge, on g6e.4xlarge and larger
+
+# The image .github/workflows/image.yml builds. `latest` is pulled on every pod start; pin a digest for
+# reproducible rollouts (the workflow can do it, see its header).
+images:
+  - name: bison-1
+    newName: ghcr.io/asafb2k/bison-1-g6e
+    newTag: latest
+
+# configMapGenerator:
+#   - name: bison-1-config
+#     behavior: merge
+#     literals:
+#       - BISON_ARTIFACT_S3_URI=s3://<bucket>/bison-1/bison-1-fp8-mix/
+
+patches:
+  # Single-GPU g6e sizes with enough CPU and memory for the size component in use.
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            affinity:
+              nodeAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  nodeSelectorTerms:
+                    - matchExpressions:
+                        - key: node.kubernetes.io/instance-type
+                          operator: In
+                          values:
+                            - g6e.2xlarge
+                            - g6e.4xlarge
+                            - g6e.8xlarge
+                            - g6e.16xlarge

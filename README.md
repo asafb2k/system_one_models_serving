@@ -4,7 +4,7 @@ Inference speed-ups for [elephant-1](https://huggingface.co/baselabs/elephant-1)
 
 It also runs [bison-1](https://huggingface.co/baselabs/bison-1) (31B, 61 GiB of BF16 weights) on the same 24 GB card: see [bison-1 on the same card](#bison-1-31b-on-the-same-card-2026-11-24).
 
-Builds on the [`elephant-1`](C:/Users/USER/elephant-1) repo. That repo provides the runtime image (`elephant-1:local`), the weights volume (`elephant1-models`), and the tuned settings this repo starts from: `fork_token_budget=20000`, `max_branch_tokens=16384`.
+Builds on the sibling `elephant-1` repo (for the local `elephant-1` baseline runs). That repo provides the legacy runtime image (`elephant-1:local`), the weights volume (`elephant1-models`), and the tuned settings this repo starts from: `fork_token_budget=20000`, `max_branch_tokens=16384`. For standalone `bison-1` serving on AWS `g6e`, use [`Dockerfile.g6e`](Dockerfile.g6e) directly (no `elephant-1` repo required).
 
 ## Why
 
@@ -223,7 +223,25 @@ docker compose run --rm bison python scripts/bench_engines.py --variant bison_q5
 docker compose run --rm bison python scripts/compare.py --base bison bison bison_q5
 ```
 
-**Playground.** `docker compose up -d bison-ui`, then open http://localhost:8010: a page to send text and pictures, with a few examples whose answers are known. It is `scripts/bison_ui.py` (standard-library HTTP server, `POST /api/decide`) and `scripts/ui/bison.html`, published on this machine only. `docker compose stop bison-ui` frees the GPU.
+**Playground.** `docker compose up -d bison-ui`, then open http://localhost:8010: a page to send text and pictures, with a few examples whose answers are known. The first one checks a new Jira ticket against four open ones (five made-up tickets) and says which it should be merged into; the second is the simplest possible request ("I love you": positive or negative?). It is `scripts/bison_ui.py` (standard-library HTTP server, `POST /api/decide`) and `scripts/ui/bison.html`, published on this machine only. `docker compose stop bison-ui` frees the GPU.
+
+**API.** The same server answers the API that the model card documents for the hosted model (`POST /v1/systemone`, as qev's server implements it), with `media` added for pictures and clips:
+
+```bash
+curl -s http://localhost:8010/v1/systemone -H "Content-Type: application/json" -d '{
+  "state": {"screen": "<image:1>", "task": "Pay the open invoice."},
+  "questions": {"pay": {"type": "noul", "instructions": "Is there a pay button on the screen?"}},
+  "media": [{"type": "image", "data": "<base64 or data: URI>"}]}'
+# answer: {"model": "bison-1", "answers": {"pay": {"type": "noul", "noul": P(yes)}}, "usage": {...}, "bison": {"ms": ..., ...}}
+```
+
+- **On the page.** The playground has an API section: the call for whatever is in the form as curl, Python and JavaScript, a button that sends it through `/v1/systemone`, and the fields, answers and refusals.
+- **Client.** `scripts/bison_client.py` needs only the standard library, so it can be copied to another machine: `python bison_client.py --url URL --key KEY --image shot.png --ask "Is there a pay button?"`, or `from bison_client import decide, image`.
+- **Media.** `{"type": "image", "data": ...}` and `{"type": "video", "frames": [...], "fps": 1.0}` with pictures as base64 or `data:` URIs; a clip's frames must have one size. The server does not fetch URLs or read paths for a caller.
+- **Other endpoints.** `GET /health` (503 while the model loads), `GET /v1/models`. `model` may be omitted, `bison-1`, or the hosted name `decision-models/baseten-bison-latest`.
+- **Errors.** `{"detail": ...}` with 401 (key), 404 (model or path), 413 (body over 64 MB), 422 (request), 429 (more than 8 requests waiting; one runs at a time), 503 (loading), 507 (does not fit in VRAM).
+
+**From outside.** `powershell -File scripts/bison_public.ps1` starts the server with a password and an API key and publishes it through Tailscale Funnel on HTTPS port 8443 of this machine's `ts.net` name; it prints the URL, the password and the key (both kept in the git-ignored `.env`). `... bison_public.ps1 stop` closes the funnel and stops the server. The key goes in `Authorization: Bearer KEY`; the password is for the browser (HTTP Basic auth, any user name). With neither set, the server refuses requests that arrive through a proxy or tunnel.
 
 ```python
 from bison_engine import StreamDecisionEngine
@@ -239,3 +257,66 @@ resp, _ = engine.decide(SystemOneRequest(state="...", questions={...}))
 - **Tested up to 16K-token states** (32K is allowed). `bison_q5` has about 1 GiB of VRAM left at 16K × 32 questions. The model's trained length is 131K; at that size the ten full-attention layers alone would take about a minute.
 - **One sweep at a time**, behind a lock. Run one bison container at a time: `bison` needs ~43 GiB of the 62.6 GiB WSL2 gives Docker by default, and a second heavy process gets it killed without a traceback.
 - **Next candidates:** per-matrix level tables and a scale search in the quantizer (Gemini 4 Neon's first review estimates +2.5–3.5 dB), which is the lever for the image-counting misses; the kernels listed under TensorRT.
+
+---
+
+## bison-1 on AWS g6e (NVIDIA L40S 48 GB, `sm_89`) — Production, Dashboard & ArgoCD
+
+Optimized end-to-end serving stack for **1× NVIDIA L40S (48 GB GDDR6 ECC, Ada `sm_89`)** inside a hardened Kubernetes pod managed by **ArgoCD**, with a **System One Interactive Dashboard UI** and one-click deployment.
+
+### Key Engine & Kernel Optimizations
+
+1. **Self-Contained Format-3 Artifacts (`scripts/bison_quant.py`, `scripts/bison_artifact.py`)**:
+   - **`fp8_mix` (default for L40S, 36.04 GiB total, 31.6 dB SNR):** Pre-fused `qkv`/`qk` kept in exact **BF16** (protects softmax/Q-K logit calibration), while `o_proj`, pre-fused `gate_up`, and `down_proj` run natively on **`sm_89` FP8 E4M3 Tensor Cores** (`torch._scaled_mm(..., use_fast_accum=True)`). Token embedding (`2.62 GiB`) and vision tower (`1.03 GiB`) stay untouched in **BF16**.
+   - **`fp8_fast` (~31.8 GiB):** All 4 fused decoder GEMMs in FP8 E4M3 (~13 GiB free VRAM on L40S).
+   - **`q8_exact` (~32.9 GiB):** 8-bit Lloyd-Max codebook (~42 dB SNR) with BF16 compute.
+   - Format-3 bundles `base.safetensors` (`embed_tokens`, `final_norm`, `vision.*`), `quant.json`, tokenizer/processor configs, `MANIFEST.json`, and `.READY` so serving nodes never download the 61 GiB BF16 checkpoint.
+2. **Fused `sm_89` CUDA Kernels (`scripts/kernels/bison.cu`, `scripts/bison_kernels.py`)**:
+   - `bison_rmsnorm_fp8`, `bison_resid_rmsnorm` (residual add + post-norm + optional layer scalar + next norm/FP8 quant in 1 pass), `bison_geglu_bf16` / `bison_geglu_fp8`, `bison_quant_fp8`, and `bison_qk_norm_rope` (per-head QK-Norm + `k_eq_v` V-Norm + RoPE). Pre-compiled with `-arch=sm_89` into `Dockerfile.g6e` (`BISON_KERNEL_STRICT=1`, zero runtime `nvcc`).
+3. **Triton Sliding-Window & Split-Half Full Attention (`scripts/bison_attn.py`)**:
+   - Single-launch Triton FlashAttention kernel for the 50 sliding layers (`window=1024`, `head_dim=256`, native GQA + Gemma 4 bidirectional vision blocks): **3.3× faster** prefix (`8.76 → 2.69 ms` at 8K), **5.7×–24× faster** suffixes (zero padding, zero prefix-tail copies).
+   - Split-half `head_dim=512` Triton kernel for the 10 full-attention layers' suffixes: **2.2×–19.5× faster** than per-suffix `torch.cat` SDPA with identical BF16 rounding (`1.56e-2` vs float64).
+4. **Vision Soft-Token GPU LRU Cache (`VisionCache`) & Shared-Prefix Coalescing**:
+   - Caches BF16 vision soft tokens in VRAM keyed by image SHA-256 (skipping PIL resize, `AutoProcessor`, and `VisionTower` on hits while preserving exact `boi`/`eoi` token expansion).
+   - `scripts/bison_server.py` (FastAPI + Uvicorn `uvloop`/`httptools` + `orjson`) coalesces concurrent requests sharing an identical `(state, media)` prefix into one GPU sweep and exposes dual ports: **`8010`** (API + Dashboard UI) and internal unauthenticated **`9010`** (`/healthz`, `/readyz`, `/metrics`, `/drain`).
+
+### Measured Quality & Speed (`bison_fp8_mix` on `sm_89` RTX 4090)
+
+| Metric | `bison` (BF16) | `bison_q5` (24 GB 4090) | **`bison_fp8_mix` (L40S preset)** |
+|---|---|---|---|
+| Vision & video probes (129 answers) | 129/129 (100.0%) | 127/129 (98.4%) | **129/129 (100.0%), `mean \|Δp\| 0.0014`** |
+| Text label accuracy (182 labelled) | 97.3% | 97.3% | **97.3%** |
+| Text top-1 vs BF16 (526 answers) | 100.0% | 97.3% (14 flips) | **98.9% (6 flips), 0 confident flips** |
+| Text `mean \|Δp\|` / `max \|Δp\|` vs BF16 | — | 0.02448 / 0.2294 | **0.00683 (3.6× tighter) / 0.1168** |
+| `8K × 1q` / `8K × 32q` (on 4090*) | 5,665 / 7,248 ms | 4,587 / 6,101 ms | **3,234 / 3,993 ms (1.42–1.53× vs q5)** |
+| `16K × 1q` / `16K × 32q` (on 4090*) | 11,103 / 13,109 ms | 9,833 / 11,692 ms | **7,455 / 8,423 ms (1.32–1.39× vs q5)** |
+
+*\*On the 24 GB 4090, `bison_fp8_mix` streams 31 overflow layers (16.7 GiB) over PCIe; on a 48 GB L40S, all 60 layers are 100% resident in VRAM with zero host transfers and full datacenter FP8/BF16 clocks.*
+
+### Interactive System One Dashboard UI
+
+Run locally with `docker compose up bison-ui` and open `http://localhost:8010` (zero external CDN dependencies):
+- **Interactive Demos:** Playable **Tic-Tac-Toe vs `bison-1`** (live per-cell move probability heatmap, position evaluation meter, immediate threat detection, Bison-vs-Bison auto-play, and live `/v1/systemone` JSON inspector), **Jira Duplicate Triage**, **Customer Support Router**, **Parallel 5-Policy Guardrail Classifier**, and **Visual Document & Scene Inspector**.
+- **Custom Playground:** Full JSON/text state editor, drag/drop/paste images, custom `noul`/`choice`/`score` questions.
+- **API & Telemetry Console:** Live VRAM/latency/cache telemetry, auto-generated `curl` / Python / `bison_client.py` / JS snippets, and `/v1/systemone` + `/v1/systemone/batch` test runner.
+
+### One-Click Deployment on AWS g6e (Kubernetes + ArgoCD)
+
+1. **Build the standalone `sm_89` container (`~8.1 GB`, no `elephant-1:local` dependency):**
+   ```bash
+   docker build -f Dockerfile.g6e -t ghcr.io/<owner>/bison-1-g6e:latest .
+   ```
+2. **Option A — Existing EKS / Kubernetes Cluster with ArgoCD:**
+   ```bash
+   kubectl create namespace bison-1
+   kubectl -n bison-1 create secret generic bison-1-secrets \
+     --from-literal=BISON_API_KEY="$(openssl rand -hex 24)" \
+     --from-literal=BISON_UI_PASSWORD="$(openssl rand -hex 12)"
+   kubectl apply -n argocd -f argocd/bison-1-app.yaml
+   ```
+3. **Option B — Brand-New AWS `g6e` EC2 Instance (1-Click CloudFormation or 1-Command Bootstrap):**
+   - Launch [`deploy/cloudformation/bison-g6e.yaml`](deploy/cloudformation/bison-g6e.yaml) in AWS CloudFormation, **or** SSH into a fresh `g6e.2xlarge` / `g6e.4xlarge` (Deep Learning Base GPU AMI) and run:
+     ```bash
+     sudo GITHUB_TOKEN=<pat> bash deploy/bootstrap-g6e.sh
+     ```
+   - Automatically formats local NVMe (`/mnt/nvme/bison/models`), installs K3s + NVIDIA `RuntimeClass` + NVIDIA Device Plugin + ArgoCD, applies `argocd/k3s-root-app.yaml`, builds/pulls the `fp8_mix` artifact, runs `deploy/smoke-test.sh` (including a live Tic-Tac-Toe decision check), and prints the Dashboard UI, API endpoint, API key, and ArgoCD URL.

@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bison-1"
+version = "1.0.0"
+description = "bison-1 (31B multimodal decision model) served from one GPU: engine, kernels, artifacts and HTTP server"
+requires-python = ">=3.10"
+# No hard dependencies: the image pins torch, transformers and qev itself (Dockerfile.g6e), and the artifact
+# manager's cache check, the client and the preStop hook run on the standard library alone.
+dependencies = []
+
+[project.optional-dependencies]
+server = ["fastapi", "uvicorn[standard]", "orjson", "prometheus-client", "pillow", "pydantic>=2"]
+engine = ["torch", "transformers==5.22.2", "safetensors", "triton"]
+test = ["pytest", "httpx", "fastapi", "uvicorn", "pillow", "pydantic>=2", "ruff"]
+
+[project.scripts]
+bison-server = "bison.server.app:main"
+bison-artifact = "bison.artifact:main"
+bison-client = "bison.client:main"
+
+[tool.setuptools]
+packages = ["bison", "bison.server"]
+
+[tool.setuptools.package-data]
+bison = ["kernels/*.cu", "ui/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["runs", "docs", "third_party"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501", "E731", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402", "I001"]
+"tests/*.py" = ["E402"]

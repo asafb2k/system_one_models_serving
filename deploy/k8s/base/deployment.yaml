@@ -1,0 +1,228 @@
+# bison-1 on one NVIDIA L40S: one pod, one GPU, one process.
+#
+#   weights (init)  python -m bison.artifact ensure: makes /models/<BISON_ARTIFACT_ID> present and verified.
+#                   Exits in under a second when it already is; otherwise pulls it (BISON_ARTIFACT_S3_URI or
+#                   BISON_ARTIFACT_HF_REPO) or, failing that, builds it from the released BF16 weights. Building
+#                   needs the GPU: add the build-from-bf16 component, or the build step fails without one.
+#   server          python -m bison.server: API and dashboard on 8010, probes and metrics on 9010.
+#
+# Neither container runs as root, and each gets only the secret it needs: the init container the optional
+# Hugging Face token, the server the API key and the dashboard password. Neither can reach the EC2 metadata
+# service (networkpolicy.yaml), so the node's instance role is not theirs to use.
+#
+# Recreate, not RollingUpdate: the node has one GPU, so the old pod must release it before the new one starts.
+# The base uses an emptyDir for the weights so that it renders on its own; real deployments add one of the
+# models-* components, otherwise every new pod fetches ~30 GiB again.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bison-1
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  # The first rollout on a node includes the artifact pull or build. ArgoCD reports Progressing until /readyz
+  # passes and Degraded after this deadline.
+  progressDeadlineSeconds: 3600
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bison-1
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bison-1
+        app.kubernetes.io/component: server
+      annotations:
+        kubectl.kubernetes.io/default-container: server
+        # For Prometheus installations that discover pods by annotation; the servicemonitor component is the
+        # Prometheus Operator equivalent.
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9010"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: bison-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The shutdown budget, all inside this grace period (tests/test_server.py checks the sum):
+      #   preStop          up to 10 s   POST /drain?wait=10: /readyz turns 503, running requests finish
+      #   after SIGTERM    up to 30 s   BISON_DRAIN_TIMEOUT_S, counted from the start of the drain: uvicorn
+      #                                 stops accepting and waits for what is still running
+      #   worker and engine     5 s     the GPU worker is joined and the engine closed
+      #   margin                5 s+
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: weights
+          image: bison-1
+          command: ["python", "-m", "bison.artifact", "ensure"]
+          envFrom:
+            - configMapRef:
+                name: bison-1-config
+            - configMapRef:
+                name: bison-1-local
+                optional: true
+          env:
+            # Downloads and the Hugging Face chunk cache stay on the models volume, not on the node's root disk.
+            - name: HF_HOME
+              value: /models/.cache/hf
+            # The only secret this container sees, and only when the weights are in a gated or private
+            # Hugging Face repository. The API key and the dashboard password are not given to it.
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: bison-1-secrets
+                  key: HF_TOKEN
+                  optional: true
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              memory: 8Gi
+          securityContext:
+            # The image's own user, like the server: no root, no capability. The models volume must therefore
+            # be writable by uid 10001. fsGroup does that for an emptyDir and a PersistentVolumeClaim; a
+            # hostPath directory has to be owned by 10001 on the node (models-hostpath-nvme, bootstrap-g6e.sh).
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: server
+          image: bison-1
+          # ENTRYPOINT ["python", "-m", "bison.server"]
+          ports:
+            - name: http
+              containerPort: 8010
+              protocol: TCP
+            - name: mgmt
+              containerPort: 9010
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: bison-1-config
+            # Per-cluster overrides that are not in Git (for example BISON_ARTIFACT_S3_URI on the turnkey
+            # instance). Later sources win, so this overrides bison-1-config.
+            - configMapRef:
+                name: bison-1-local
+                optional: true
+          env:
+            # Exactly the two secrets the server checks requests against; the Hugging Face token stays with
+            # the init container. Without either of them the server refuses to start on 0.0.0.0 (fail closed).
+            - name: BISON_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bison-1-secrets
+                  key: BISON_API_KEY
+            - name: BISON_UI_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: bison-1-secrets
+                  key: BISON_UI_PASSWORD
+                  optional: true
+            # The init container has already put everything on disk; the server never calls out.
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          resources:
+            # g6e.2xlarge (8 vCPU, 64 GiB). No CPU limit: throttling would slow tokenizing and image decoding.
+            requests:
+              cpu: "6"
+              memory: 24Gi
+            limits:
+              memory: 24Gi
+              nvidia.com/gpu: "1"
+          # /readyz is 200 only after the weights are in VRAM and a text and an image warm-up have run, so a pod
+          # that is Ready answers its first request at full speed. Up to 10 minutes are allowed for that.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: mgmt
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 300
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: mgmt
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          # /healthz is served by its own thread and never waits for the GPU, so a long request cannot fail it.
+          # It turns 500 when the model failed to load, the GPU worker died or hung, or a drain has lasted
+          # longer than BISON_DRAIN_TIMEOUT_S + 15 s: the kubelet then restarts the container.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: mgmt
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              # POST /drain is accepted from inside the pod only (loopback, no proxy headers), so the hook is an
+              # exec, not an httpGet: the kubelet's own request would come from the node and be refused.
+              # /readyz turns 503 at once, so the Service stops sending requests; the command returns when the
+              # running requests have finished or after 10 s. SIGTERM follows.
+              exec:
+                command: ["python", "-m", "bison.server.drain", "--wait", "10"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+            - name: cache
+              mountPath: /cache
+            - name: tmp
+              mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: models
+          emptyDir: {}
+        # Triton's compiled attention kernels and other small caches; rebuilt in a few seconds on a new pod.
+        - name: cache
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi

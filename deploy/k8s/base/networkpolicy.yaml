@@ -1,0 +1,58 @@
+# The server pod accepts API traffic on 8010 from anywhere (the ingress controller or load balancer is the
+# public edge) and management traffic on 9010 only from this namespace and from a monitoring namespace.
+# Kubelet probes come from the node itself, which network policy implementations allow.
+#
+# Egress is DNS and HTTPS, for the init container: it pulls the weight artifact from S3 or Hugging Face. The
+# server itself runs with HF_HUB_OFFLINE=1 and calls nothing.
+#
+# The EC2 instance metadata service (169.254.169.254) is not reachable, on any port: a pod that reaches it can
+# use the node's instance role, and this pod answers requests from the internet. Link-local addresses are
+# therefore excluded from the HTTPS rule too. Credentials for S3 come from the pod's own identity instead:
+#   * EKS: an IRSA role on the ServiceAccount (serviceaccount.yaml); its token exchange is HTTPS to STS.
+#     With EKS Pod Identity instead, allow its agent in an overlay: 169.254.170.23/32, TCP 80.
+#   * the turnkey K3s instance: deploy/bootstrap-g6e.sh pulls the artifact on the host, with the instance role,
+#     before the pod exists; the init container then finds it in place. The CloudFormation stack also sets the
+#     metadata hop limit to 1, which keeps every pod on the node away from the instance role.
+# The rules are IPv4. On a dual-stack cluster add ::/0 except fd00:ec2::/32 (the IPv6 metadata address).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bison-1
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bison-1
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: 8010
+          protocol: TCP
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [monitoring, prometheus, observability]
+      ports:
+        - port: 9010
+          protocol: TCP
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP

@@ -1,0 +1,8 @@
+# Build context of Dockerfile.g6e: an allow-list, so .env, .git, runs/, docs/, scripts/ and tests/ never reach
+# the builder. The image is built from the bison package and the pinned qev patch, nothing else.
+*
+!pyproject.toml
+!bison/**
+!third_party/qev/**
+**/__pycache__
+**/*.pyc

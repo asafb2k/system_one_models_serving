@@ -56,6 +56,9 @@ VARIANTS = {
     "bison": dict(engine="stream"),
     "bison_think": dict(engine="stream", template_kwargs={"enable_thinking": True}),
     "bison_q5": dict(engine="stream", quant_dir="/models/bison-1-q5"),
+    "bison_fp8_mix": dict(engine="stream", quant_dir="/models/bison-1-fp8-mix"),
+    "bison_fp8_fast": dict(engine="stream", quant_dir="/models/bison-1-fp8-fast"),
+    "bison_q8_exact": dict(engine="stream", quant_dir="/models/bison-1-q8-exact"),
 }
 
 GRID_STATES = (256, 1024, 2048, 4096, 8192, 16000)

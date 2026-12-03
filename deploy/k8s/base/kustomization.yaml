@@ -1,0 +1,68 @@
+# Base of the bison-1 deployment. It renders on its own, but an overlay is what gets deployed:
+#   ../overlays/g6e-l40s       an existing EKS / Kubernetes cluster with g6e nodes
+#   ../overlays/g6e-l40s-k3s   the turnkey single-node K3s instance (deploy/bootstrap-g6e.sh)
+#
+# secret.example.yaml is deliberately not a resource; see the comment in that file.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: bison-1
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: bison-1
+      app.kubernetes.io/part-of: system-one
+    includeSelectors: false
+
+# Generated with a content hash in its name, so a change here rolls the pod.
+configMapGenerator:
+  - name: bison-1-config
+    options:
+      annotations:
+        argocd.argoproj.io/sync-wave: "-1"
+    literals:
+      # Which weights the engine runs, and the artifact directory under /models that holds them.
+      #   fp8_mix   FP8 MLP and o_proj on the tensor cores, q/k/v in BF16 (default)
+      #   fp8_fast  everything FP8
+      #   q8_exact  8-bit codebook weights, BF16 arithmetic
+      #   q5        5-bit codebook weights (the 24 GB card's format)
+      #   bf16      the released weights (does not fit a 48 GB card in VRAM)
+      # Change both together: the artifact id names the directory `bison.artifact ensure` makes ready, and the
+      # server refuses to start when the weights in it are of another precision than BISON_PRECISION.
+      - BISON_PRECISION=fp8_mix
+      - BISON_ARTIFACT_ID=bison-1-fp8-mix
+      - BISON_MODEL_DIR=/models
+      - BISON_MODEL=/models/bison-1
+      # Where a pre-built artifact comes from. Set one of these in an overlay (or in the bison-1-local
+      # ConfigMap) to skip building on the node:
+      #   BISON_ARTIFACT_S3_URI=s3://<bucket>/bison-1/bison-1-fp8-mix/
+      #   BISON_ARTIFACT_HF_REPO=<org>/bison-1-fp8-mix
+      # The released BF16 weights. `bison.artifact ensure` falls back to building the artifact from them when
+      # nothing can be pulled; that needs the GPU, which the build-from-bf16 component gives the init container.
+      - BISON_SOURCE_REPO=baselabs/bison-1
+      - BISON_SOURCE_REV=bf8350b2c59eb6c36e95d02a2af870aec18724a7
+      - BISON_HOST=0.0.0.0
+      - BISON_PORT=8010
+      - BISON_MGMT_PORT=9010
+      # /healthz, /readyz and /metrics are served on the management port only, never on the API port an Ingress
+      # routes to. /drain exists on the management port alone, and only for callers inside the pod.
+      - BISON_EXPOSE_MGMT_ON_API_PORT=0
+      - BISON_MAX_QUEUE=16
+      # Part of the shutdown budget in deployment.yaml (terminationGracePeriodSeconds).
+      - BISON_DRAIN_TIMEOUT_S=30
+      # The production profile of a 48 GB L40S, checked when the model has loaded and reported by /readyz:
+      #   BISON_REQUIRE_RESIDENT   every layer is in VRAM, nothing is streamed from host memory per request
+      #   BISON_REQUIRE_FAST_ATTN  the Triton attention kernels compiled and are in use
+      # A pod that would serve slower than that fails to start (and turns unready if a kernel is lost later)
+      # instead of serving degraded. Off by default outside Kubernetes, where a 24 GB card streams by design.
+      - BISON_REQUIRE_RESIDENT=1
+      - BISON_REQUIRE_FAST_ATTN=1
+      # A model that cannot load exits the process, so the pod crash-loops with the reason in its log.
+      - BISON_EXIT_ON_LOAD_ERROR=1

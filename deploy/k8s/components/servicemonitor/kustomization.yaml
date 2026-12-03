@@ -1,0 +1,8 @@
+# Prometheus Operator scrape of /metrics on the management port. Optional, because the sync fails on clusters
+# without the ServiceMonitor CRD; the pod also carries prometheus.io/* annotations for annotation-based scraping.
+# Prometheus must run in a namespace the NetworkPolicy admits (monitoring, prometheus or observability).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - servicemonitor.yaml

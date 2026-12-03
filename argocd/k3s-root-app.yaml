@@ -1,0 +1,38 @@
+# App of apps for the turnkey single-node K3s instance. deploy/bootstrap-g6e.sh applies this one file and ArgoCD
+# installs everything else from Git:
+#
+#   argocd/platform/nvidia-device-plugin.yaml   makes the L40S schedulable as nvidia.com/gpu
+#   argocd/platform/cert-manager.yaml           certificates (used when bootstrap is given a domain)
+#   argocd/k3s/bison-1.yaml                     bison-1 itself, from deploy/k8s/overlays/g6e-l40s-k3s
+#
+# The two files next to this one are not part of it: this file would manage itself, and bison-1-app.yaml is the
+# Application for an existing cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bison-1-root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/asafb2k/system_one_models_serving.git
+    targetRevision: main
+    path: argocd
+    directory:
+      recurse: true
+      exclude: '{bison-1-app.yaml,k3s-root-app.yaml}'
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

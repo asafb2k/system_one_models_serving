@@ -1,0 +1,27 @@
+# g6e.4xlarge: 1x L40S, 16 vCPU, 128 GiB, 600 GB NVMe. Same GPU as the 2xlarge, so one request is not faster.
+# The extra cores help when many requests carry pictures: decoding and resizing run in parallel on the CPU
+# while the GPU works on the previous request.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            containers:
+              - name: server
+                resources:
+                  requests:
+                    cpu: "12"
+                    memory: 48Gi
+                  limits:
+                    memory: 48Gi
+                    nvidia.com/gpu: "1"

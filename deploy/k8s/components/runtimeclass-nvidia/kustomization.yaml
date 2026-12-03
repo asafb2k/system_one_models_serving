@@ -1,0 +1,23 @@
+# For nodes where `nvidia` is a containerd runtime but not the default one: K3s (it registers the runtime when it
+# finds nvidia-container-runtime, and leaves runc as the default) and clusters set up by hand.
+# Do not add it where the NVIDIA GPU Operator already owns a RuntimeClass named nvidia, or where nvidia is the
+# default runtime (EKS GPU AMIs): use only the patch part there, or nothing.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - runtimeclass.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            runtimeClassName: nvidia

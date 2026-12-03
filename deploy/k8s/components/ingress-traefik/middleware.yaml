@@ -1,0 +1,23 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: body-limit
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  buffering:
+    # 64 MiB; larger requests get 413 from Traefik. Bodies above 4 MiB are spooled to disk, not held in memory.
+    maxRequestBodyBytes: 67108864
+    memRequestBodyBytes: 4194304
+---
+# Admits nobody: the source range is the loopback address, which no proxied request has.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: deny-mgmt
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  ipAllowList:
+    sourceRange:
+      - 127.0.0.1/32

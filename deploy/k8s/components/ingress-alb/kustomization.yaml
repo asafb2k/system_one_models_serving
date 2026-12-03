@@ -1,0 +1,15 @@
+# HTTPS entry through an AWS Application Load Balancer (AWS Load Balancer Controller), for EKS.
+#
+# Before enabling it, patch two things in your overlay:
+#   * spec.rules[0].host, your DNS name
+#   * the certificate: either an ACM certificate for that host exists (the controller finds it by host name),
+#     or set alb.ingress.kubernetes.io/certificate-arn
+# and decide the scheme: `internal` here, `internet-facing` to publish the API.
+#
+# An ALB has no request size limit for instance and IP targets, so 64 MiB bodies pass; the idle timeout is
+# raised to 300 s so that a long request or a slow upload is not cut.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - ingress.yaml

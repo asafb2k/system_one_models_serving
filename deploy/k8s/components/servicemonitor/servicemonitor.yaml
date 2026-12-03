@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: bison-1
+  labels:
+    # kube-prometheus-stack selects ServiceMonitors by its Helm release label unless told otherwise; change or
+    # remove this to match your Prometheus' serviceMonitorSelector.
+    release: kube-prometheus-stack
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bison-1
+      app.kubernetes.io/component: mgmt
+  namespaceSelector:
+    matchNames: [bison-1]
+  endpoints:
+    - port: mgmt
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 5s

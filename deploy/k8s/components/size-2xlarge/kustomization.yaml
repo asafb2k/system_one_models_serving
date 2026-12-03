@@ -1,0 +1,27 @@
+# g6e.2xlarge: 1x L40S, 8 vCPU, 64 GiB, 450 GB NVMe. The default size, and enough: one request runs on the GPU
+# at a time and the process itself needs a few GiB once the weights are in VRAM.
+# CPU requests leave ~2 vCPU for the kubelet, the ingress controller and ArgoCD on a single-node cluster.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            containers:
+              - name: server
+                resources:
+                  requests:
+                    cpu: "6"
+                    memory: 24Gi
+                  limits:
+                    memory: 24Gi
+                    nvidia.com/gpu: "1"

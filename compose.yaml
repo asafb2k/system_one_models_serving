@@ -1,4 +1,4 @@
-# Reuses the runtime image and weights from the elephant-1 repo (C:\Users\USER\elephant-1):
+# Reuses the runtime image and weights from the sibling elephant-1 repo (for local 4090 dev):
 #   image  elephant-1:local      built there with `docker compose build`
 #   volume elephant1-models      filled there with scripts/download-weights.sh
 services:
@@ -26,9 +26,13 @@ services:
               count: 1
               capabilities: [gpu]
 
-  # bison-1 (31B, Gemma 4) through scripts/bison_engine.py. On 5-bit codes everything is in VRAM and the container
-  # needs about 4 GiB of RAM. With --exact it streams the released BF16 weights from pinned host RAM and needs
-  # ~45 GiB (WSL2's default limit is half of the host's).
+  # bison-1 (31B, Gemma 4) through the `bison` package of this checkout (mounted at /work; the files in scripts/
+  # are thin entry points to it). On 5-bit codes everything is in VRAM and the container needs about 4 GiB of
+  # RAM. With --exact it streams the released BF16 weights from pinned host RAM and needs ~45 GiB (WSL2's default
+  # limit is half of the host's).
+  #   docker compose run --rm bison python scripts/check_bison_engine.py
+  #   docker compose run --rm bison python scripts/bench_engines.py ...
+  #   docker compose run --rm bison python scripts/bison_vision_probe.py
   bison:
     build:
       context: .
@@ -43,7 +47,9 @@ services:
     environment:
       BISON_MODEL: /models/bison-1
       PYTHONUNBUFFERED: "1"
-      PYTHONPATH: /work/scripts:/opt/elephant-1
+      # /work: the bison package. /work/scripts: the benchmark and check scripts and the old module names
+      # (bison_engine, bison_quant, ...), which are shims to the package. /opt/elephant-1: qev.
+      PYTHONPATH: /work:/work/scripts:/opt/elephant-1
       TRITON_CACHE_DIR: /cache/triton
       TORCHINDUCTOR_CACHE_DIR: /cache/inductor
     shm_size: 8g
@@ -57,14 +63,40 @@ services:
               count: 1
               capabilities: [gpu]
 
-  # The bison-1 playground, a web page for text and picture requests: `docker compose up bison-ui`, then open
-  # http://localhost:8010. Published on this machine only. Add `--exact` to the command for the released weights.
+  # The bison-1 server (bison.server): the API and the dashboard.
+  #   `docker compose up bison-ui`, then open http://localhost:8010
+  #
+  # Credentials: put BISON_API_KEY and BISON_UI_PASSWORD in .env (not in Git). The server listens on 0.0.0.0
+  # inside the container, so without either of them it refuses to start. For a machine nobody else can reach,
+  # BISON_ALLOW_UNAUTHENTICATED=1 in .env serves without credentials; never together with a public tunnel
+  # (scripts/bison_public.ps1) to port 8010.
+  #
+  # /healthz, /readyz and /metrics are on port 9010 only (http://localhost:9010/readyz), unauthenticated, and not
+  # on the API port. POST /drain is accepted from inside the container only:
+  #   docker compose exec bison-ui python -m bison.server.drain --wait 10
+  #
+  # Set BISON_PRECISION=fp8_mix|fp8_fast|q8_exact|q5|bf16 to say what must be served (the server refuses to start
+  # on other weights); empty auto-detects the best artifact in the volume. BISON_REQUIRE_RESIDENT and
+  # BISON_REQUIRE_FAST_ATTN are the production profile of a 48 GB card and stay off here: a 24 GB card streams
+  # part of the larger presets by design.
   bison-ui:
     extends:
       service: bison
-    command: python scripts/bison_ui.py
+    command: python scripts/bison_server.py
+    environment:
+      BISON_UI_PASSWORD: ${BISON_UI_PASSWORD:-}
+      BISON_API_KEY: ${BISON_API_KEY:-}
+      BISON_ALLOW_UNAUTHENTICATED: ${BISON_ALLOW_UNAUTHENTICATED:-}
+      BISON_PRECISION: ${BISON_PRECISION:-}
+      BISON_ARTIFACT_ID: ${BISON_ARTIFACT_ID:-}
+      BISON_REQUIRE_RESIDENT: ${BISON_REQUIRE_RESIDENT:-}
+      BISON_REQUIRE_FAST_ATTN: ${BISON_REQUIRE_FAST_ATTN:-}
+      BISON_EXPOSE_MGMT_ON_API_PORT: ${BISON_EXPOSE_MGMT_ON_API_PORT:-0}
+      BISON_PORT: "8010"
+      BISON_MGMT_PORT: "9010"
     ports:
       - "127.0.0.1:8010:8010"
+      - "127.0.0.1:9010:9010"
 
 volumes:
   models:

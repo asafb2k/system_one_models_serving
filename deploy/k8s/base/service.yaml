@@ -1,0 +1,44 @@
+# bison-1        the API and the dashboard, port 8010. This is the only port an Ingress may route to.
+# bison-1-mgmt   /healthz, /readyz and /metrics on port 9010, unauthenticated, headless and in-cluster only:
+#                probes, Prometheus and the smoke test use it. Never put it behind an Ingress. POST /drain is
+#                on that port too, but the server accepts it from inside the pod only (the preStop hook).
+apiVersion: v1
+kind: Service
+metadata:
+  name: bison-1
+  labels:
+    app.kubernetes.io/component: api
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: bison-1
+    app.kubernetes.io/component: server
+  ports:
+    - name: http
+      port: 8010
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bison-1-mgmt
+  labels:
+    app.kubernetes.io/component: mgmt
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  type: ClusterIP
+  clusterIP: None
+  # Unready pods stay resolvable, so /readyz and /metrics can be read while the model loads.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: bison-1
+    app.kubernetes.io/component: server
+  ports:
+    - name: mgmt
+      port: 9010
+      targetPort: mgmt
+      protocol: TCP

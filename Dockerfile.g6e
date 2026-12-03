@@ -1,0 +1,185 @@
+# syntax=docker/dockerfile:1.7
+# bison-1 serving image for AWS g6e (NVIDIA L40S, sm_89). Standalone: it needs no elephant-1:local image and no
+# other checkout, only this repository.
+#
+#   docker build -f Dockerfile.g6e -t bison-1-g6e .
+#
+# Three stages:
+#   kernels  compiles bison/kernels/bison.cu for sm_89 with the devel image's nvcc
+#   wheels   builds a wheel of OneJev at the pinned commit with third_party/qev/serve.patch applied, and one of
+#            the `bison` package of this repository (pyproject.toml)
+#   runtime  the cudnn9-runtime image plus the two wheels, the serving packages and the compiled kernels
+#
+# What reaches the image from this repository is the `bison` package (with its dashboard, bison/ui) and nothing
+# else: no benchmark scripts, no scripts/ shims, no elephant-1 code.
+#
+# The final image has no nvcc. BISON_KERNEL_STRICT=1 makes a kernel whose hash does not match bison.cu an error
+# at start instead of a silent compile, and the last build step checks that match here, at build time.
+# The L40S and the RTX 4090 are both sm_89, so the same image runs on a development 4090.
+ARG BASE=pytorch/pytorch:2.8.0-cuda12.8-cudnn9
+
+# ---------------------------------------------------------------------------------------------------------- kernels
+FROM ${BASE}-devel AS kernels
+ARG KERNEL_ARCH=sm_89
+COPY bison/__init__.py bison/kernels.py /src/bison/
+COPY bison/kernels/ /src/bison/kernels/
+# bison.kernels owns the nvcc flags, so the loader and this build cannot drift apart. The name it writes is
+# bison-<arch>-<sha256(bison.cu)[:12]>.so, which the test below recomputes independently.
+RUN set -eux; \
+    cd /src; \
+    python -m bison.kernels build --arch "${KERNEL_ARCH}" --out-dir /opt/bison/kernels; \
+    so="/opt/bison/kernels/bison-${KERNEL_ARCH}-$(sha256sum bison/kernels/bison.cu | cut -c1-12).so"; \
+    test -s "$so"; \
+    printf 'arch=%s\nsource_sha256=%s\nnvcc=%s\n' "${KERNEL_ARCH}" \
+        "$(sha256sum bison/kernels/bison.cu | cut -d' ' -f1)" \
+        "$(nvcc --version | tail -n 1 | tr ' ' '_')" > /opt/bison/kernels/BUILD_INFO; \
+    ls -la /opt/bison/kernels
+
+# ----------------------------------------------------------------------------------------------------------- wheels
+FROM ${BASE}-devel AS wheels
+ARG S5CMD_VERSION=2.3.0
+ARG S5CMD_SHA256=de0fdbfa3aceae55e069ba81a0fc17b2026567637603734a387b2fca06c299b4
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY third_party/qev/ONEJEV_COMMIT third_party/qev/serve.patch /src/
+# One shallow fetch of the pinned commit. The patch touches the qev package only (engine, prompt, readout), and
+# --no-deps keeps the [train] extras (peft, pyarrow, accelerate) out of the image.
+RUN set -eux; \
+    commit="$(tr -d '[:space:]' < /src/ONEJEV_COMMIT)"; \
+    git init -q /src/OneJev; \
+    cd /src/OneJev; \
+    git remote add origin https://github.com/OmniJev/OneJev.git; \
+    git fetch -q --depth 1 origin "$commit"; \
+    git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "$commit"; \
+    git apply --check /src/serve.patch; \
+    git apply /src/serve.patch; \
+    test -f qev/readout.py; \
+    pip wheel --no-cache-dir --no-deps --no-build-isolation -w /wheels .; \
+    ls -la /wheels
+# The bison package of this repository: the engine, the kernels' loader and source, the artifact tool, the server
+# and its dashboard (package data).
+COPY pyproject.toml /src/bison-1/
+COPY bison/ /src/bison-1/bison/
+RUN set -eux; \
+    cd /src/bison-1; \
+    pip wheel --no-cache-dir --no-deps --no-build-isolation -w /wheels .; \
+    python -c "import glob, zipfile; names = set(zipfile.ZipFile(glob.glob('/wheels/bison_1-*.whl')[0]).namelist()); need = {'bison/kernels/bison.cu', 'bison/ui/index.html', 'bison/ui/styles.css', 'bison/ui/app.js', 'bison/server/app.py'}; assert need <= names, need - names; print(len(names), 'files in the bison wheel')"; \
+    ls -la /wheels
+# s5cmd, for pulling the weight artifact from S3 at several GB/s. Fetched here so the final image needs no curl.
+RUN set -eux; \
+    python -c "import urllib.request; urllib.request.urlretrieve('https://github.com/peak/s5cmd/releases/download/v${S5CMD_VERSION}/s5cmd_${S5CMD_VERSION}_Linux-64bit.tar.gz', '/tmp/s5cmd.tgz')"; \
+    echo "${S5CMD_SHA256}  /tmp/s5cmd.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/s5cmd.tgz -C /usr/local/bin s5cmd; \
+    /usr/local/bin/s5cmd version
+
+# ---------------------------------------------------------------------------------------------------------- runtime
+FROM ${BASE}-runtime AS runtime
+ARG APP_IMPORT_CHECK=1
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.title="bison-1-g6e" \
+      org.opencontainers.image.description="bison-1 (31B) decision model server for one NVIDIA L40S (AWS g6e)" \
+      org.opencontainers.image.revision="${VCS_REF}"
+
+# gcc and libc headers: Triton 3.4 compiles a small C launcher for every kernel it JIT-compiles (bison.attn)
+# and finds no compiler in the runtime image otherwise. ptxas ships inside the triton wheel.
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends gcc libc6-dev ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=wheels /usr/local/bin/s5cmd /usr/local/bin/s5cmd
+COPY third_party/qev/constraints-serve.txt /tmp/build/constraints-serve.txt
+# image-torch.txt pins the image's own torch and torchvision builds, so pip cannot swap the CUDA wheels.
+RUN --mount=type=bind,from=wheels,source=/wheels,target=/tmp/wheels set -eux; \
+    cd /tmp/build; \
+    python -c "import torch, torchvision; print(f'torch=={torch.__version__}\ntorchvision=={torchvision.__version__}')" > image-torch.txt; \
+    pip install --no-cache-dir --root-user-action=ignore --no-deps /tmp/wheels/qev-*.whl /tmp/wheels/bison_1-*.whl; \
+    pip install --no-cache-dir --root-user-action=ignore -c constraints-serve.txt -c image-torch.txt \
+        "transformers==5.22.2" safetensors pillow jinja2 pydantic \
+        fastapi "uvicorn[standard]" orjson prometheus-client "huggingface_hub[hf_xet]"; \
+    pip check; \
+    python -c "import torch; assert torch.__version__.startswith('2.8.0+cu128'), torch.__version__"; \
+    rm -rf /tmp/build
+
+COPY --from=kernels /opt/bison/kernels /opt/bison/kernels
+
+# uid 10001 owns nothing in the image. /cache holds the Triton and Hugging Face caches and /models the weights;
+# Kubernetes mounts volumes over both, and plain `docker run` can write to them as they are. /app is an empty
+# working directory.
+RUN groupadd --gid 10001 bison \
+ && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin bison \
+ && mkdir -p /cache /models /app \
+ && chown 10001:10001 /cache /models
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    HF_HOME=/cache/hf \
+    TRITON_CACHE_DIR=/cache/triton \
+    TORCHINDUCTOR_CACHE_DIR=/cache/inductor \
+    BISON_KERNEL_DIR=/opt/bison/kernels \
+    BISON_KERNEL_STRICT=1 \
+    BISON_CUDA_ARCH=sm_89 \
+    BISON_HOST=0.0.0.0 \
+    BISON_PORT=8010 \
+    BISON_MGMT_PORT=9010 \
+    BISON_EXPOSE_MGMT_ON_API_PORT=0 \
+    BISON_MODEL_DIR=/models \
+    BISON_MODEL=/models/bison-1 \
+    BISON_PRECISION=fp8_mix \
+    BISON_ARTIFACT_ID=bison-1-fp8-mix \
+    BISON_EXIT_ON_LOAD_ERROR=1
+
+# Build-time checks, none of which needs a GPU:
+#   1. the package is installed with its data, and none of the repository's scripts came along
+#   2. the pre-compiled kernel for exactly this bison.cu and this architecture exists and resolves libcudart
+#   3. the serving stack imports, and nothing pulled in the packages this image leaves out
+#   4. (APP_IMPORT_CHECK=1) the engine, the artifact tool and the server import, so a broken image fails here
+RUN set -eux; \
+    python - <<'PY'
+import ctypes, hashlib, importlib.util, os, sys
+from pathlib import Path
+
+import bison
+pkg = Path(bison.__file__).parent
+assert "site-packages" in pkg.parts, f"bison is not an installed package: {pkg}"
+for rel in ("kernels/bison.cu", "ui/index.html", "ui/styles.css", "ui/app.js", "server/app.py", "client.py"):
+    assert (pkg / rel).is_file(), f"missing from the installed package: {rel}"
+strays = [m for m in ("bison_server", "bison_engine", "bison_ui", "bench_engines", "fast_engine", "check_bison_engine")
+          if importlib.util.find_spec(m) is not None]
+assert not strays and not any(Path("/app").iterdir()), f"scripts in the image: {strays} {list(Path('/app').iterdir())}"
+
+src = (pkg / "kernels" / "bison.cu").read_bytes()
+arch = os.environ["BISON_CUDA_ARCH"]
+so = Path(os.environ["BISON_KERNEL_DIR"]) / f"bison-{arch}-{hashlib.sha256(src).hexdigest()[:12]}.so"
+assert so.is_file(), f"no pre-compiled kernel for this bison.cu: {so}"
+import torch  # loads libcudart.so.12 from the nvidia-cuda-runtime wheel, which the kernel library links against
+ctypes.CDLL(str(so))
+print("kernel ok:", so.name, Path(so.parent / "BUILD_INFO").read_text().split())
+
+import fastapi, httptools, jinja2, orjson, PIL, prometheus_client, pydantic, safetensors, transformers
+import triton, uvicorn, uvloop
+import huggingface_hub, hf_xet
+import qev.calibrate, qev.engine, qev.media, qev.prompt, qev.readout, qev.schema
+assert transformers.__version__ == "5.22.2", transformers.__version__
+left_out = [m for m in ("fla", "causal_conv1d", "peft", "pyarrow", "accelerate", "wandb")
+            if importlib.util.find_spec(m) is not None]
+assert not left_out, f"packages that should not be in this image: {left_out}"
+print("serving stack ok: torch", torch.__version__, "transformers", transformers.__version__,
+      "triton", triton.__version__, "uvicorn", uvicorn.__version__)
+PY
+RUN if [ "${APP_IMPORT_CHECK}" = "1" ]; then \
+        python -c "import bison.kernels, bison.attn, bison.engine, bison.quant, bison.artifact, bison.server.app, bison.server.drain, bison.server.healthcheck; assert bison.kernels.kernel_path().is_file(), bison.kernels.kernel_path(); print('app imports ok:', bison.kernels.kernel_path().name)"; \
+    else \
+        echo "APP_IMPORT_CHECK=${APP_IMPORT_CHECK}: skipped the import of bison.engine, bison.artifact, bison.server"; \
+    fi
+
+USER 10001:10001
+WORKDIR /app
+EXPOSE 8010 9010
+# Kubernetes probes the management port itself; this is for plain `docker run`. With BISON_MGMT_PORT=0 the check
+# falls back to the API port (bison/server/healthcheck.py).
+HEALTHCHECK --interval=15s --timeout=3s --start-period=300s --retries=4 \
+    CMD ["python", "-m", "bison.server.healthcheck"]
+ENTRYPOINT ["python", "-m", "bison.server"]

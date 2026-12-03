@@ -1,0 +1,49 @@
+# NVIDIA device plugin: advertises the node's L40S to the scheduler as nvidia.com/gpu.
+# The plugin alone, not the GPU Operator: the Deep Learning AMI already has the driver and the container
+# toolkit, so there is nothing else for an operator to install.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nvidia-device-plugin
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://nvidia.github.io/k8s-device-plugin
+    chart: nvidia-device-plugin
+    targetRevision: 0.20.2
+    helm:
+      releaseName: nvidia-device-plugin
+      valuesObject:
+        # K3s registers the nvidia containerd runtime but keeps runc as the default, so the plugin's own pod
+        # needs the RuntimeClass to see the GPU. bootstrap-g6e.sh creates the RuntimeClass before ArgoCD runs.
+        runtimeClassName: nvidia
+        gfd:
+          enabled: false
+        # The chart's default affinity needs Node Feature Discovery labels. Select the label bootstrap sets.
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: bison-1/accelerator
+                      operator: Exists
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nvidia-device-plugin
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

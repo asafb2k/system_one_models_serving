@@ -1,0 +1,48 @@
+# Lets the init container build the artifact on the node. `bison.artifact ensure` does that by itself whenever
+# no pre-built artifact can be pulled: it downloads the released BF16 weights (BISON_SOURCE_REPO at
+# BISON_SOURCE_REV, 61 GiB), quantizes them on this node's GPU and deletes the download. This component gives
+# the init container what the build needs: the GPU, more memory, and about 95 GiB of free space on the models
+# volume. It happens once per node; later starts find the artifact and skip all of it.
+#
+# The pod still asks the scheduler for one GPU in total: init containers run before the server, and a pod's
+# request is the larger of the two, not the sum.
+#
+# Remove this component once BISON_ARTIFACT_S3_URI or BISON_ARTIFACT_HF_REPO points at a published artifact:
+# a new node then needs ~30 GiB of download and no build.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+configMapGenerator:
+  - name: bison-1-config
+    behavior: merge
+    literals:
+      # Free the 61 GiB of BF16 weights once the artifact is verified and in place.
+      - BISON_DELETE_SOURCE_AFTER_BUILD=1
+      - BISON_QUANT_DEVICE=cuda:0
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            initContainers:
+              - name: weights
+                resources:
+                  requests:
+                    cpu: "4"
+                    memory: 16Gi
+                  limits:
+                    memory: 24Gi
+                    nvidia.com/gpu: "1"
+                volumeMounts:
+                  - name: cache
+                    mountPath: /cache
+                  - name: dshm
+                    mountPath: /dev/shm

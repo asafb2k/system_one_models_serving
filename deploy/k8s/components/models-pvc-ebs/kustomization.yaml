@@ -1,0 +1,30 @@
+# Fallback: weights on an EBS gp3 volume, for nodes without a usable instance store. Needs the EBS CSI driver.
+#
+# The volume survives stop/start and node replacement within its availability zone, but a cold read of ~30 GiB
+# is bounded by the volume's throughput (500 MiB/s here, about a minute) instead of NVMe speed.
+# 100 Gi holds the artifact and one previous artifact for rollback. Building the artifact on the node
+# (build-from-bf16) also needs the 61 GiB BF16 download on this volume: raise the request to 150Gi for that.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - storageclass.yaml
+  - pvc.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: bison-1
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: bison-1
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: models
+                emptyDir: null
+                persistentVolumeClaim:
+                  claimName: bison-1-models

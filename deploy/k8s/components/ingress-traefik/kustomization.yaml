@@ -1,0 +1,19 @@
+# HTTPS entry through Traefik, the ingress controller K3s ships. (ingress-nginx was retired in March 2026.)
+#
+#   * requests up to 64 MiB, the server's own limit, so pictures and video frames pass
+#   * HTTPS only (entry point websecure). Without further setup Traefik answers with its self-signed default
+#     certificate; deploy/bootstrap-g6e.sh installs a Let's Encrypt certificate as Traefik's default when it is
+#     given BISON_DOMAIN and ACME_EMAIL, with no change here
+#   * /healthz, /readyz, /metrics and /drain are refused at the edge. The server does not serve them on the
+#     API port either (BISON_EXPOSE_MGMT_ON_API_PORT=0); the edge rule keeps a changed setting from publishing
+#     them
+#
+# To serve one host name only, patch `host:` into both Ingresses in your overlay.
+# Traefik's read timeout for a request body is an entry-point setting, not an Ingress one; bootstrap-g6e.sh
+# raises it to 300 s through a HelmChartConfig.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - middleware.yaml
+  - ingress.yaml
