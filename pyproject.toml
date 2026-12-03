@@ -14,7 +14,9 @@ dependencies = []
 [project.optional-dependencies]
 server = ["fastapi", "uvicorn[standard]", "orjson", "prometheus-client", "pillow", "pydantic>=2"]
 engine = ["torch", "transformers==5.22.2", "safetensors", "triton"]
-test = ["pytest", "httpx", "fastapi", "uvicorn", "pillow", "pydantic>=2", "ruff"]
+# pyyaml: the test of the Kubernetes shutdown budget reads deploy/k8s/base. qev is installed separately
+# (third_party/qev/install.sh): the pinned commit with serve.patch, as in the image.
+test = ["pytest", "httpx", "fastapi", "uvicorn", "pillow", "pydantic>=2", "pyyaml", "ruff"]
 
 [project.scripts]
 bison-server = "bison.server.app:main"
