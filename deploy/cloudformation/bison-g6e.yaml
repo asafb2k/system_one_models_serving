@@ -330,8 +330,9 @@ Resources:
 
   Instance:
     Type: AWS::EC2::Instance
-    # The two policies are separate resources, so the instance must not boot before they are attached.
-    DependsOn: [ElasticIpAssociation, BootstrapSecretsPolicy, BootstrapDetachPolicy]
+    # The two policies are separate resources, so the instance must not boot before they are attached. The user
+    # data refers to BootstrapSecretsPolicy, which orders that one; the other needs to be named here.
+    DependsOn: [ElasticIpAssociation, BootstrapDetachPolicy]
     # CREATE_COMPLETE only after deploy/g6e-userdata.sh signals that the model passed its smoke test.
     CreationPolicy:
       ResourceSignal:

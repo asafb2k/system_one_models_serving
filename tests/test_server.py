@@ -19,10 +19,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from conftest import (LOCAL, RESOLVED, FakeEngine, OutOfMemoryError, b64, free_port, noul, picture, png,
-                      wait_until)
+from conftest import LOCAL, RESOLVED, FakeEngine, OutOfMemoryError, b64, free_port, noul, picture, png, wait_until
 
-from bison.config import ConfigError, ResolvedModel, ServerConfig, config_from_env, is_loopback, resolve_model
+from bison.config import ConfigError, ServerConfig, config_from_env, is_loopback, resolve_model
 from bison.server import auth
 from bison.server.errors import INTERNAL_MESSAGE, OOM_MESSAGE, Problem, to_problem
 from bison.vision_cache import VisionCache
@@ -593,8 +592,9 @@ def test_a_failed_load_reports_only_a_safe_message_on_the_api_port(harness):
     def explode(cfg):
         raise RuntimeError("could not mmap /models/bison-1-fp8-mix/layer_07.safetensors")
 
-    from bison.server.app import create_app
     from fastapi.testclient import TestClient
+
+    from bison.server.app import create_app
 
     app = create_app(ServerConfig(host="127.0.0.1", mgmt_port=0, warmup=False), explode)
     with TestClient(app, client=LOCAL) as client:

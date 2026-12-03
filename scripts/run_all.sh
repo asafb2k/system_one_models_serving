@@ -2,7 +2,7 @@
 # Run every engine variant (one container each, so only one model is on the GPU), then compare.
 # Usage (host, Git Bash): bash scripts/run_all.sh [variant ...]
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 VARIANTS=${*:-base mm mm_graphs mm_fp8 mm_graphs_fp8}
 mkdir -p runs
 for v in $VARIANTS; do
